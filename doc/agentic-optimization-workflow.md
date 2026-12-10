@@ -11,15 +11,17 @@ workload specification for its model, device, baseline, public timing boundary,
 fixed inputs, precision, correctness checks and final acceptance test. Give the
 agent an observable outcome and leave the optimization strategy open.
 
-For example, if the target checkout contains a workload specification at
-`WORKLOAD.md`, launch one round from the repository root:
+Start the experiment from the repository root with a natural-language objective.
+If a workload document already exists, its path can be included in the objective.
 
 ```sh
-python3 scripts/model_opt_loop.py model-latency --rounds 1 \
-  'Read WORKLOAD.md. Optimize end-to-end latency from its baseline, preserving the stated workload and correctness contract. Finish when the final revision passes its acceptance test.'
+python3 scripts/model_opt_loop.py model-latency \
+  'Optimize PI0.5 BF16 end-to-end p50 on the assigned Ascend 910B. Preserve the existing action correctness contract. Confirm an improvement against the starting revision on the same workload.'
 ```
 
-To continue with the saved objective, run `python3 scripts/model_opt_loop.py model-latency`.
+The runner starts successive rounds automatically. Use the saved records for
+later analysis. After an interruption, resume with
+`python3 scripts/model_opt_loop.py model-latency`.
 
 Expose relevant skills in the execution environment. Codex can select skills
 by description from its skill catalog. For a project-local external skill, a

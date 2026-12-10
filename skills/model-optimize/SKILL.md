@@ -3,7 +3,7 @@ name: model-optimize
 description: Optimize an ApxInf model end to end and verify the final source revision against the workload’s performance and correctness criteria.
 ---
 
-Use the experiment objective and its workload specification to identify the starting version, measurement boundary, fixed inputs, precision, correctness reference and completion criteria. Choose changes using source, measurements and relevant skills available in the execution environment.
+Use the experiment objective, existing benchmark and any supplied workload specification to identify the starting version, measurement boundary, fixed inputs, precision, correctness reference and completion criteria. Resolve the reference and tolerances from the matching workload’s tests or prior validated configuration, and record their source before comparing candidates. When no tolerance is defined, exact agreement with a reproducible reference can establish parity. Escalate a proposed relaxation only if needed. Choose changes using source, measurements and relevant skills available in the execution environment.
 
 For each candidate, save the rationale, revision or reproducible patch, build details and assessment evidence, including failures. Compare versions under the same workload and preserve the best verified version.
 
