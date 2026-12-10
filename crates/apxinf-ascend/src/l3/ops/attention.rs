@@ -1,7 +1,7 @@
 //! Attention operations — FAS (FlashAttentionScore).
 //!
 //! Uses `aclnnFlashAttentionScore` for all attention computation.
-//! PFA (PromptFlashAttention) may lack compiled kernels on some CANN stacks;
+//! PFA (PromptFlashAttention) has no compiled kernels on 950PR (CANN 9.1.0),
 //! but FAS has 1428+ tiling key variants available.
 //!
 //! Key requirement: softmaxMaxOut/softmaxSumOut must be [batch, heads, seq, 8] FP32.
@@ -72,7 +72,7 @@ impl<'a> AttentionArgs<'a> {
 /// Attention via `aclnnFlashAttentionScore`.
 ///
 /// Input layout: BSND (B=batch, S=seq, N=heads, D=head_dim).
-/// FAS supports head_dim=72 natively (no padding needed).
+/// FAS on 950PR supports head_dim=72 natively (no padding needed).
 ///
 /// Required softmax output tensors:
 /// - softmaxMaxOut: [batch, heads, seq, 8] FP32
