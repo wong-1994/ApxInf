@@ -1,269 +1,41 @@
-# Agentic Optimization Framework
+# End-to-end model optimization experiment
 
-Status: Draft
+A Ralph loop starts one fresh Codex session at a time in the same checkout.
+Each session optimizes the requested workload and reports one candidate version.
+The agent chooses the approach using the [model-optimize skill](../skills/model-optimize/SKILL.md)
+and the project skills that apply to the evidence. The loop handles repetition,
+history and accounting.
 
-Follow [Development artifacts](../AGENTS.md#development-artifacts) for
-task-specific output. Keep intermediate representations, experimental code,
-search notes, profiles, and evaluation results under
-`<project-root>/devlocal/<feat-name>/`. Curate reusable findings before
-promoting them into maintained code or documentation.
+Give the experiment a name and an objective. The objective can point to the
+workload specification for its model, device, baseline, public timing boundary,
+fixed inputs, precision, correctness checks and final acceptance test. Give the
+agent an observable outcome and leave the optimization strategy open.
 
-This document describes the higher-level optimization loop you are building for
-turning a user-provided PyTorch model into optimized Rust/C++ implementation
-work. It is intentionally broader than the current porting workflow docs.
+For example, if the target checkout contains a workload specification at
+`WORKLOAD.md`, launch one round from the repository root:
 
-The core idea is:
-
-> Do not let an agent blindly optimize a full PyTorch model end to end.
-> Instead, lower the model into a structured intermediate form, search for
-> optimization opportunities at multiple granularities, evaluate against real
-> execution, and accumulate reusable knowledge for future tasks.
-
-```text
-User PyTorch model
-        |
-        v
-Hierarchical lowering
-        |
-        v
-Stage-level internal form
-        |
-        v
-Multi-granularity search
-        |
-        v
-Candidate generation
-        |
-        v
-Static + execution evaluation
-        |
-        v
-Feedback and knowledge accumulation
-        |
-        v
-Better future optimization
+```sh
+python3 scripts/model_opt_loop.py model-latency --rounds 1 \
+  'Read WORKLOAD.md. Optimize end-to-end latency from its baseline, preserving the stated workload and correctness contract. Finish when the final revision passes its acceptance test.'
 ```
 
-## 1. Input to Optimization Space
+To continue with the saved objective, run `python3 scripts/model_opt_loop.py model-latency`.
 
-The process starts from a user model, usually a PyTorch reference model.
+Expose relevant skills in the execution environment. Codex can select skills
+by description from its skill catalog. For a project-local external skill, a
+symlink at `.agents/skills/<name>` can point to its skill directory. This keeps
+machine-specific installation paths out of the experiment objective.
 
-The first step is hierarchical lowering:
+Without a round limit the loop continues until the agent reports completion,
+an external blocker, or the invocation fails. An explicit relaunch starts a new
+round. Use one checkout per active experiment. Codex uses the local CLI
+configuration for model, tool permissions and board access.
 
-- identify the model variant, checkpoint, dtype, hardware target, and public
-  API;
-- freeze the reference implementation and capture representative inputs and
-  outputs;
-- lower the model into a structured internal representation that exposes
-  semantic execution stages.
-
-This stage-level representation is not a node-by-node translation of the
-PyTorch graph. Its purpose is to make the model analyzable and optimizable.
-
-## 2. Multi-Granularity Search
-
-Once the model has been lowered, the optimization system searches at multiple
-levels.
-
-### Inter-stage optimization
-
-This covers structure between stages:
-
-- scheduling between stage boundaries;
-- memory reuse and buffer lifetime;
-- producer/consumer layout transitions;
-- pipeline opportunities;
-- data movement across model components.
-
-### Intra-stage optimization
-
-This covers optimization within a stage:
-
-- operator selection;
-- kernel selection;
-- layout choices;
-- fusion choices;
-- tiling and dispatch;
-- precision selection.
-
-The search space is therefore not a single global space. It is a set of nested
-spaces with different scopes and different optimization levers.
-
-```text
-Stage-level internal form
-        |
-        +-------------------------------+
-        |                               |
-        v                               v
-Inter-stage search               Intra-stage search
-        |                               |
-        |                               +---------------------------+
-        |                               |                           |
-        v                               v                           v
-Scheduling / layout /         Operator / kernel / fusion /   Precision / tiling /
-buffer reuse / pipeline       dispatch / local layout        local memory choice
-```
-
-## 3. Candidate Generation
-
-The agent does not directly "write the final code" from the user request.
-Instead, it generates candidates in the optimization space.
-
-Examples:
-
-- a different operator composition;
-- a different kernel path;
-- a different memory layout;
-- a different fusion boundary;
-- a different precision path;
-- a different scheduling strategy.
-
-The candidate can be Rust, C++, CUDA, or a combination, but it must remain
-connected to the lowered semantics.
-
-## 4. Evaluation
-
-Every candidate must be evaluated against the physical world.
-
-Evaluation has at least two parts:
-
-- static validation: shapes, dependencies, correctness, buildability, numerical
-  equivalence, and interface consistency;
-- execution validation: runtime behavior, latency, throughput, memory, and
-  target-hardware performance.
-
-Roofline analysis belongs here as an analysis tool. It helps classify whether a
-hotspot is likely memory-bound, compute-bound, or fusion-sensitive.
-
-```text
-Candidate
-   |
-   +--> static validation
-   |       - shapes
-   |       - dependencies
-   |       - buildability
-   |       - numerical equivalence
-   |
-   +--> execution validation
-           - latency
-           - throughput
-           - memory
-           - target-hardware behavior
-           - roofline positioning
-```
-
-## 5. Feedback Loop
-
-The key difference from a one-shot autotuner is the feedback loop.
-
-Evaluation results are not just final scores. They become feedback for the next
-search iteration.
-
-If a candidate fails, the system should learn:
-
-- which assumption was wrong;
-- which semantic boundary was missed;
-- which operator gap remains;
-- which layout or precision choice was incorrect;
-- which kernel path was too slow or unsupported.
-
-If a candidate succeeds, the system should retain:
-
-- the transformation pattern;
-- the operator mapping;
-- the hardware constraint;
-- the performance evidence;
-- the validation recipe.
-
-## 6. Knowledge Accumulation and Self-Evolution
-
-The framework is meant to improve across iterations and across tasks.
-
-There are two forms of accumulation:
-
-- task-internal iteration: repeatedly improve the same model port or the same
-  hotspot;
-- cross-task reuse: transfer successful patterns to later models or later
-  hardware targets.
-
-This is the main difference between a normal coding agent and an optimization
-agent. The system should not just produce code. It should accumulate reusable
-optimization knowledge.
-
-```text
-Task A
-  |
-  v
-Search -> Evaluate -> Record useful pattern
-  |
-  v
-Knowledge base
-  |
-  v
-Task B
-  |
-  v
-Reuse pattern -> Faster/better search
-```
-
-## 7. Relationship to Existing ApxInf Docs
-
-This framework is conceptually broader than the existing ApxInf porting docs.
-
-Relevant current documents:
-
-- `doc/porting-workflow.md` defines the evidence-driven model port process;
-- `doc/adding-a-new-model.md` defines model-layer ownership and boundaries;
-- `doc/model-layer-architecture.md` defines what belongs in the model layer
-  versus the backend;
-- `doc/adding-new-kernels.md` defines the backend gap analysis and validation
-  path;
-- `scripts/roofline_analysis.py` is a standalone roofline analysis tool.
-
-Those documents describe the mechanics. This document describes the higher-level
-optimization loop that sits above them.
-
-## 8. Practical Interpretation
-
-In practice, the pipeline is:
-
-1. accept user model and target constraints;
-2. lower the model into a stage-oriented internal form;
-3. identify inter-stage and intra-stage optimization candidates;
-4. generate one or more implementation candidates;
-5. validate correctness and measure performance;
-6. feed the result back into the search policy and knowledge base;
-7. reuse the learned pattern on future tasks.
-
-If the pipeline is working well, the system becomes better at:
-
-- finding the right abstraction boundary;
-- choosing the right kernel or composition path;
-- using roofline-style analysis to prioritize hotspots;
-- reusing previous optimization experience without starting from zero.
-
-```text
-              +-----------------------------+
-              |  Knowledge accumulation     |
-              |  and self-evolution         |
-              +--------------+--------------+
-                             ^
-                             |
-                             |
-User model -> Lowering -> Search -> Evaluation
-                             |
-                             v
-                      Feedback to search
-```
-
-## 9. Non-Goals
-
-This document is not:
-
-- a replacement for the existing porting workflow;
-- a specification of a universal compiler IR;
-- a claim that all optimizations can be fully automated;
-- a description of any single model family.
-
-It is a framework for organizing optimization work so that agents can improve
-through structured search and feedback rather than ad hoc trial and error.
+In the selected model checkout, each invocation writes `devlocal/<experiment>/ralph/round-NNNN/record.json`.
+The result identifies the baseline and candidate, their end-to-end measurements
+and unit, correctness, evidence and handoff. The runner measures elapsed wall
+time around the entire invocation and sums usage from Codex's completed-turn
+events. Cached input is included in input tokens. For total model tokens add
+input and output. Missing usage is null. For an interrupted or failed invocation
+the usage covers only completed turns that emitted counters. Raw events and
+stderr are stored alongside the record.

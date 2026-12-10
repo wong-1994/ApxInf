@@ -1,0 +1,137 @@
+"""Run serial Codex optimization attempts and record each version's measured cost."""
+
+import argparse
+import fcntl
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def write_json(path, value):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n")
+    tmp.replace(path)
+
+
+def schema():
+    fields = {
+        "decision": {"type": "string", "enum": ["continue", "done", "blocked"]},
+        "version": {"type": ["string", "null"]},
+        "baseline_version": {"type": ["string", "null"]},
+        "metric_and_unit": {"type": ["string", "null"]},
+        "baseline": {"type": ["number", "null"]},
+        "candidate": {"type": ["number", "null"]},
+        "correctness": {"type": "string", "enum": ["pass", "fail", "unmeasured"]},
+        "evidence": {"type": "string"},
+        "handoff": {"type": "string"},
+    }
+    return {"type": "object", "properties": fields, "required": list(fields),
+            "additionalProperties": False}
+
+
+def read_usage(path):
+    totals = {}
+    with path.open() as events:
+        for line in events:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if event.get("type") == "turn.completed":
+                for key, value in (event.get("usage") or {}).items():
+                    if type(value) is int:
+                        totals[key] = totals.get(key, 0) + value
+    return totals or None
+
+
+def attempt(workspace, run, task, directory):
+    directory.mkdir()
+    prompt = (
+        f"{(ROOT / 'skills/model-optimize/SKILL.md').read_text()}\n"
+        "This prompt defines the experiment. Work in the current checkout.\n"
+        f"Objective: {task}\nExperiment history: {run.relative_to(workspace)}/round-*/record.json.\n"
+        f"Save this version's evidence in {directory.relative_to(workspace)}. "
+        "Return the baseline and candidate measurements in the same metric and unit, "
+        "using null for unavailable measurements. Identify both source versions. "
+        "In handoff identify the best verified version, stop reason or next lead."
+    )
+    result = directory / "result.json"
+    events = directory / "events.jsonl"
+    started = time.monotonic()
+    record = {"status": "interrupted", "result": None}
+    try:
+        with events.open("w") as out, (directory / "stderr.log").open("w") as err:
+            subprocess.run(
+                ["codex", "exec", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--json", "--output-schema",
+                 str(run / "schema.json"), "-o", str(result), "-"],
+                input=prompt, text=True, stdout=out, stderr=err, cwd=workspace, check=True,
+            )
+        data = json.loads(result.read_text())
+        # A malformed final message must never start another paid iteration.
+        if not isinstance(data, dict) or data.keys() != schema()["properties"].keys():
+            raise ValueError("incomplete structured result")
+        decision = data["decision"]
+        if decision not in schema()["properties"]["decision"]["enum"]:
+            raise ValueError("invalid loop decision")
+        record.update(status=decision, result=data)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        record.update(status="error", error=str(error))
+    finally:
+        record.update(elapsed_seconds=round(time.monotonic() - started, 3),
+                      usage=read_usage(events) if events.exists() else None)
+        write_json(directory / "record.json", record)
+        print(directory.relative_to(workspace), record["status"], flush=True)
+    return record["status"]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("experiment", help="feature name under devlocal/")
+    parser.add_argument("objective", nargs="?", help="required on first invocation")
+    parser.add_argument("--workspace", type=Path, default=ROOT,
+                        help="model checkout where Codex runs and evidence is stored")
+    parser.add_argument("--rounds", type=int, help="maximum new attempts this invocation")
+    args = parser.parse_intermixed_args()
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.experiment):
+        parser.error("use a kebab-case experiment name")
+    if args.rounds is not None and args.rounds < 1:
+        parser.error("--rounds must be positive")
+    workspace = args.workspace.resolve()
+    if not workspace.is_dir():
+        parser.error("--workspace must name an existing checkout")
+    run = workspace / "devlocal" / args.experiment / "ralph"
+    run.mkdir(exist_ok=True, parents=True)
+    with (run / "loop.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error("this experiment is already running")
+        objective = run / "objective.txt"
+        if objective.exists():
+            task = objective.read_text()
+            if args.objective is not None and args.objective != task:
+                parser.error("use a new experiment name for a different objective")
+        elif args.objective:
+            task = args.objective
+            objective.write_text(task)
+        else:
+            parser.error("supply an objective to start the experiment")
+        write_json(run / "schema.json", schema())
+        previous = [int(p.name[6:]) for p in run.glob("round-*") if p.name[6:].isdigit()]
+        number = max(previous, default=0) + 1
+        count = 0
+        while args.rounds is None or count < args.rounds:
+            status = attempt(workspace, run, task, run / f"round-{number:04}")
+            if status != "continue":
+                return 0 if status == "done" else 1
+            number += 1
+            count += 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
