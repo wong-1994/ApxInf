@@ -1,0 +1,78 @@
+use std::ffi::c_void;
+
+extern "C" {
+    #[cfg(apxinf_910b4_action_gate_up)]
+    pub(crate) fn launch_action_gate_up_bf16(
+        stream: *mut c_void,
+        activation: *mut c_void,
+        weight: *mut c_void,
+        output: *mut c_void,
+        tile_major: bool,
+    );
+    #[cfg(apxinf_910b4_action_down)]
+    pub(crate) fn launch_pi05_action_down_split_k(
+        stream: *mut c_void,
+        activation: *mut c_void,
+        weight: *mut c_void,
+        partials: *mut c_void,
+    );
+    #[cfg(apxinf_910b4_action_down)]
+    pub(crate) fn launch_pi05_action_down_merge_norm(
+        stream: *mut c_void,
+        partials: *mut c_void,
+        residual: *mut c_void,
+        gate: *mut c_void,
+        style: *mut c_void,
+        hidden: *mut c_void,
+        normalized: *mut c_void,
+        eps: f32,
+    );
+    pub(crate) fn launch_geglu_dynamic_quant(
+        stream: *mut c_void,
+        input: *mut c_void,
+        codes: *mut c_void,
+        scales: *mut c_void,
+        rows: u32,
+        blocks: u32,
+    ) -> i32;
+    #[cfg(apxinf_910b4_geglu_quant_vector)]
+    pub(crate) fn launch_geglu_dynamic_quant_vector(
+        stream: *mut c_void,
+        input: *mut c_void,
+        codes: *mut c_void,
+        scales: *mut c_void,
+        rows: u32,
+        blocks: u32,
+    ) -> i32;
+    #[cfg(apxinf_910b4_geglu_quant_vector)]
+    pub(crate) fn launch_geglu_paired_dynamic_quant_vector(
+        stream: *mut c_void,
+        input: *mut c_void,
+        codes: *mut c_void,
+        scales: *mut c_void,
+        rows: u32,
+        blocks: u32,
+    ) -> i32;
+    #[cfg(apxinf_910b4_language_dynamic_quant)]
+    pub(crate) fn launch_language_dynamic_quant(
+        stream: *mut c_void,
+        input: *mut c_void,
+        codes: *mut c_void,
+        scales: *mut c_void,
+    );
+    #[cfg(apxinf_910b4_vision_gelu_quant)]
+    pub(crate) fn launch_vision_gelu_quant(
+        stream: *mut c_void,
+        input: *mut c_void,
+        codes: *mut c_void,
+        scales: *mut c_void,
+    );
+    #[cfg(apxinf_910b4_vision_gelu_quant)]
+    pub(crate) fn launch_vision_gelu_quant_padded(
+        stream: *mut c_void,
+        input: *mut c_void,
+        codes: *mut c_void,
+        scales: *mut c_void,
+    );
+
+}

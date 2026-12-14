@@ -31,7 +31,7 @@ mod model_runner;
 pub mod weights;
 
 #[cfg(feature = "ascend")]
-pub(crate) use load::load_with_ascend;
+pub(crate) use load::load;
 
 #[cfg(feature = "ascend")]
 pub use backend::ImageLayout as AscendPi05ImageLayout;

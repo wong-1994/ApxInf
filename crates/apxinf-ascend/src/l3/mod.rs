@@ -1,33 +1,12 @@
-//! Ascend L3 operator layer (absorbed from the former separate L3 crate).
-//!
-//! This is the L3 runtime used by the non-`dyn Backend` model path
-//! (`ascend_pi05`). It mirrors `apxinf_cuda_new`'s public API: typed L3
-//! operator contracts (`ops::*`), RI-graph capture (`graph`),
-//! execution-session workspace pooling (`workspace`), a session-aware
-//! device buffer (`buffer`), an L3 context (`context`), and L3
-//! host<->device transfer / sampling helpers (`transfers`, `sampling`).
-//! The base layer (ACL FFI, `AscendBackend`, `AscendContext`, low-level
-//! buffer/transfers) lives at the crate root.
+//! Model-facing Ascend operator and execution interfaces.
 
-pub mod buffer;
-pub mod context;
-pub mod graph;
-pub mod ops;
-pub mod sampling;
-pub mod transfers;
-pub mod workspace;
+pub use apxinf_ascend_ops::ops;
+pub use apxinf_ascend_runtime::l3::*;
 
-pub use buffer::AscendBuffer;
-pub use context::AscendNewContext;
-pub use graph::{capture, CapturedGraph};
-pub use workspace::ExecutionSession;
+pub use apxinf_ascend_runtime::{
+    print_diagnostics, print_h2d_diagnostics, reset_diagnostics, reset_h2d_diagnostics,
+};
 
-// Re-export diagnostics from the base layer so the former L3 crate's `*`
-// callers map 1:1 to `crate::l3::*`.
-pub use crate::acl_tensor::{reset_diagnostics, print_diagnostics};
-pub use crate::transfers::{reset_h2d_diagnostics, print_h2d_diagnostics};
-
-// Re-export types used by PI0.5's backend.rs seam.
 pub use ops::{
     AttentionArgs, AttentionMask, AttentionPolicy,
     GemmArgs, GemmGegluArgs, GemmPolicy, GemmQuantization, WeightVersion,

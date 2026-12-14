@@ -43,3 +43,6 @@ hip = ["apxinf-model/hip"]
 # ascend_pi05 runtime. Builds without CANN too; loading then reports why it
 # cannot.
 ascend = ["apxinf-model/ascend"]
+ascend-910b-fusions = ["ascend", "apxinf-model/ascend-910b-fusions"]
+ascend-910b-bf16 = ["ascend", "apxinf-model/ascend-910b-bf16"]
+ascend-950-fusions = ["ascend", "apxinf-model/ascend-950-fusions"]

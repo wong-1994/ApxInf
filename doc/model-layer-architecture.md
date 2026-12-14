@@ -672,5 +672,6 @@ CPU CI exercises each policy through AutoPolicy up to the actual native load
 signature and tests the Rust selection/adaptation rules. It does not establish
 GPU numerical or performance parity.
 
-The Ascend PI0.5 baseline keeps model scheduling in `ascend_pi05` and ACLNN
-operators in `apxinf-ascend`; see [the 910B baseline](pi05-ascend-910b.md).
+The Ascend PI0.5 port keeps model scheduling and checkpoint interpretation in
+`ascend_pi05`. It uses the [Ascend backend interface](ascend-backend.md),
+which selects the chip-specific operator implementation at build time.

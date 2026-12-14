@@ -603,7 +603,7 @@ impl AutoModel {
 
             #[cfg(feature = "ascend")]
             if matches!(device, Device::Npu(_)) {
-                return crate::ascend_pi05::load_with_ascend(path, device, options);
+                return crate::ascend_pi05::load(path, device, options, None);
             }
 
             #[cfg(feature = "cuda")]

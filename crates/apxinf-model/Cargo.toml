@@ -61,6 +61,9 @@ musa-mttx = ["musa", "apxinf-musa/mttx"]
 # and MUSA features: any of them may be enabled together, and a process then
 # holds several backends at once.
 ascend = ["dep:apxinf-ascend"]
+ascend-910b-fusions = ["ascend", "apxinf-ascend/910b-fusions"]
+ascend-910b-bf16 = ["ascend", "apxinf-ascend/action-qkv-rope-910b"]
+ascend-950-fusions = ["ascend", "apxinf-ascend/950-fusions"]
 
 [[example]]
 name = "pi05_bench"
