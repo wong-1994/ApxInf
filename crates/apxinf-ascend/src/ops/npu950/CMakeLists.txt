@@ -19,6 +19,6 @@ endif()
 message(STATUS "CANN host component: ${CANN_ARCH_DIR}")
 include(${CANN_ARCH_DIR}/tikcpp/ascendc_kernel_cmake/ascendc.cmake)
 ascendc_library(apxinf_950_fusions SHARED
-    pointwise/pointwise_fusions.cpp
-    rope/rope_fusions.cpp
-    norm/norm_fusions.cpp)
+    pointwise/native/pointwise_fusions.cpp
+    rope/native/rope_fusions.cpp
+    norm/native/norm_fusions.cpp)

@@ -27,16 +27,16 @@ supported, with shape and numerical requirements expressed in the arguments.
 Chip-specific packing, fusion, alignment and kernel selection stay in the
 provider. A missing provider is reported explicitly.
 
-- Rust provider code lives in `src/ops/npu910/<category>/` and
-  `src/ops/npu950/<category>/`.
-- `native/910/<category>/` and `native/950/<category>/` contain compiled
-  Ascend C/C++ sources and their headers. The crate's `build.rs` invokes
-  CMake for the selected provider and links CANN. Rust `native.rs` files
-  in operator categories contain or resolve FFI declarations for that category.
-  An ACLNN-only operator can use CANN without adding a native source file.
+- Each Rust provider lives under `src/ops/npu910/` or `src/ops/npu950/`.
+  An operator category contains its Rust interface and, when it has local
+  Ascend C/C++ code, a sibling `native/` directory for its sources and private
+  headers. An ACLNN-only category can omit that directory.
+- The crate's `build.rs` invokes the selected chip's `CMakeLists.txt` and links
+  CANN. Chip-level CMake files list the sources from the operator directories.
+  Rust `native.rs` files contain or resolve the FFI declarations.
 - Native includes stay local to the category. Composed Rust operators use
   declared same-chip dependencies. `scripts/check_ascend_architecture.py` checks
-  these rules, the internal module dependency direction and model access.
+  source placement, chip-local CMake inputs, module dependencies and model access.
 
 ## PI0.5 builds
 

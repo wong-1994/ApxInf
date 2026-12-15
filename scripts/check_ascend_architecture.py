@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CRATES = ROOT / "crates"
 ASCEND = CRATES / "apxinf-ascend"
 CHIPS = {"910", "950"}
+NATIVE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 # Existing composed operators call these explicit, same-chip interfaces.
 COMPOSITION = {
     "attention": {"gemm", "fusions"},
@@ -22,6 +23,41 @@ COMPOSITION = {
 
 def rust_source(path):
     return re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(), flags=re.S)
+
+
+def check_native_sources(rust_ops):
+    failures = []
+    sources = [path for path in ASCEND.rglob("*") if path.suffix in NATIVE_EXTENSIONS]
+    private_headers = {path.name for path in sources if path.suffix.startswith(".h")}
+    for path in sources:
+        if not path.is_relative_to(rust_ops):
+            failures.append(f"{path.relative_to(ROOT)}: native source belongs in an operator directory")
+            continue
+        rel = path.relative_to(rust_ops)
+        if (len(rel.parts) < 4 or rel.parts[0] not in {f"npu{chip}" for chip in CHIPS}
+                or rel.parts[2] != "native" or not (rust_ops / rel.parts[0] / rel.parts[1] / "mod.rs").is_file()):
+            failures.append(f"{path.relative_to(ROOT)}: expected npu<chip>/<category>/native/")
+            continue
+        for include in re.findall(r'^\s*#\s*include\s*["<]([^">]+)[">]', path.read_text(), flags=re.M):
+            header = Path(include)
+            if (header.is_absolute() or ".." in header.parts
+                    or (header.name in private_headers and not (path.parent / header).is_file())):
+                failures.append(f"{path.relative_to(ROOT)}: nonlocal native include {include}")
+
+    for chip in sorted(CHIPS):
+        provider = rust_ops / f"npu{chip}"
+        for path in provider.rglob("*"):
+            if path.name != "CMakeLists.txt" and path.suffix != ".cmake":
+                continue
+            code = re.sub(r"#[^\n]*", "", path.read_text())
+            if re.search(r'\.\./|\bnpu(?!' + chip + r'\b)\d+/', code):
+                failures.append(f"{path.relative_to(ROOT)}: CMake path escapes its chip")
+            for name in re.findall(r'[^\s"()]+\.(?:c|cc|cpp|cxx)(?=[\s")]|$)', code):
+                source = Path(name.removeprefix("${CMAKE_CURRENT_LIST_DIR}/"))
+                if (source.is_absolute() or len(source.parts) < 3 or source.parts[1] != "native"
+                        or not (provider / source).is_file()):
+                    failures.append(f"{path.relative_to(ROOT)}: CMake source must be chip-local: {name}")
+    return failures
 
 
 def check():
@@ -45,7 +81,6 @@ def check():
 
     runtime = ASCEND / "src" / "runtime"
     rust_ops = ASCEND / "src" / "ops"
-    native = ASCEND / "native"
     for module, allowed in ((runtime, {"runtime"}), (rust_ops, {"ops", "runtime"})):
         for path in module.rglob("*.rs"):
             code = rust_source(path)
@@ -59,16 +94,13 @@ def check():
             if re.search(r"#\s*\[\s*path\b|\binclude!\s*\(", code):
                 failures.append(f"{path.relative_to(ROOT)}: source must stay in {module.name}")
 
-    for directory, expected in (
-        (rust_ops, {"npu910", "npu950"}),
-        (native, CHIPS),
-    ):
-        found = {path.name for path in directory.iterdir() if path.is_dir()}
-        if found != expected:
-            failures.append(f"{directory.relative_to(ROOT)}: expected {sorted(expected)}, found {sorted(found)}")
-    native_headers = {
-        path.name for path in native.rglob("*") if path.suffix in {".h", ".hpp"}
-    }
+    expected = {f"npu{chip}" for chip in CHIPS}
+    found = {path.name for path in rust_ops.iterdir() if path.is_dir()}
+    if found != expected:
+        failures.append(f"{rust_ops.relative_to(ROOT)}: expected {sorted(expected)}, found {sorted(found)}")
+    if (ASCEND / "native").exists():
+        failures.append("crates/apxinf-ascend/native: place native sources with their operators")
+    failures.extend(check_native_sources(rust_ops))
     for chip in sorted(CHIPS):
         other = next(iter(CHIPS - {chip}))
         provider = rust_ops / f"npu{chip}"
@@ -87,22 +119,6 @@ def check():
             for target in re.findall(prefixes + r"(\w+)\s*::", code):
                 if target in categories and target != current and target not in COMPOSITION.get(current, set()):
                     failures.append(f"{path.relative_to(ROOT)}: undeclared composition with {target}")
-        for path in (native / chip).rglob("*"):
-            if path.suffix not in {".cpp", ".h", ".hpp", ".cmake", ".txt"}:
-                continue
-            rel = path.relative_to(native / chip)
-            code = path.read_text()
-            if path.suffix in {".cpp", ".h", ".hpp"}:
-                if len(rel.parts) < 2 or rel.parts[0] not in categories:
-                    failures.append(f"{path.relative_to(ROOT)}: put native sources in their category")
-                for include in re.findall(r'^\s*#\s*include\s*"([^"]+)"', code, flags=re.M):
-                    if ".." in Path(include).parts or Path(include).is_absolute() or (
-                        Path(include).name in native_headers and not (path.parent / include).is_file()
-                    ):
-                        failures.append(f"{path.relative_to(ROOT)}: nonlocal native include {include}")
-            elif re.search(rf"\b(?:native/)?{other}/|\.\./", code):
-                failures.append(f"{path.relative_to(ROOT)}: CMake source escapes its chip")
-
     for path in (CRATES / "apxinf-model/src/ascend_pi05").rglob("*.rs"):
         if re.search(r"\b(?:apxinf_ascend_runtime|apxinf_ascend_ops)\b|apxinf_ascend\s*::\s*(?:ffi|acl_tensor)\b",
                      path.read_text()):

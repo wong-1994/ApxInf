@@ -60,7 +60,7 @@ It does not change the weight or activation quantization grid.
 The maintained W8A8 test checks physical NZ contents, ND fallback, independent
 integer dequantization, eager/captured replay, changed activations and weight
 version invalidation, including M=695/951 and vision K=4304,N=1152.
-BF16 NZ checks independent sums and captured parity. Native `test_fusions.py`
+BF16 NZ checks independent sums and captured parity. `src/ops/npu910/test_fusions.py`
 checks GeGLU across small/prefix rows, seeds, saturation values and changed-input
 replay. Whole-model lifecycle and both view profiles require target validation.
 

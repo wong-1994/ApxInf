@@ -28,13 +28,35 @@ fn main() {
     let fused_950 = std::env::var_os("CARGO_FEATURE_950_FUSIONS").is_some();
     assert!(usize::from(packed_bf16) + usize::from(int8) + usize::from(fused_950) <= 1,
         "select one Ascend native operator build");
-    if packed_bf16 {
-        build_packed_bf16();
-    } else if int8 || fused_950 {
-        build_fusions(&cann_root, fused_950);
-    }
     println!("cargo:rerun-if-env-changed=ASCEND_HOME_PATH");
-    println!("cargo:rerun-if-changed=native");
+    if packed_bf16 || int8 || fused_950 {
+        let source = if fused_950 { "src/ops/npu950" } else { "src/ops/npu910" };
+        watch_native_inputs(source);
+        if packed_bf16 {
+            build_packed_bf16(source);
+        } else {
+            build_fusions(&cann_root, source, fused_950);
+        }
+    }
+}
+
+fn watch_native_inputs(source: &str) {
+    for setting in ["CMAKE", "ASCEND_CANN_PACKAGE_PATH", "APXINF_ASCEND_SOC"] {
+        println!("cargo:rerun-if-env-changed={setting}");
+    }
+    for entry in std::fs::read_dir(source).expect("list native provider sources") {
+        let path = entry.expect("read native provider source entry").path();
+        let input = if path.is_dir() {
+            path.join("native")
+        } else if path.ends_with("CMakeLists.txt") || path.extension() == Some("cmake".as_ref()) {
+            path
+        } else {
+            continue;
+        };
+        if input.exists() {
+            println!("cargo:rerun-if-changed={}", input.display());
+        }
+    }
 }
 
 fn link_runtime(cann_root: &str) {
@@ -44,7 +66,7 @@ fn link_runtime(cann_root: &str) {
     }
 }
 
-fn build_fusions(cann_root: &str, fused_950: bool) {
+fn build_fusions(cann_root: &str, source: &str, fused_950: bool) {
     use std::{path::PathBuf, process::Command};
     let package = std::env::var("ASCEND_CANN_PACKAGE_PATH").unwrap_or_else(|_| {
         let path = PathBuf::from(cann_root);
@@ -67,7 +89,7 @@ fn build_fusions(cann_root: &str, fused_950: bool) {
     let cmake = std::env::var("CMAKE").unwrap_or_else(|_| "cmake".into());
     let mut configure = Command::new(&cmake);
     configure
-        .args(["-S", if fused_950 { "native/950" } else { "native/910" }, "-B"])
+        .args(["-S", source, "-B"])
         .arg(&output)
         .arg(format!("-DASCEND_CANN_PACKAGE_PATH={package}"))
         .arg(format!("-DSOC_VERSION={soc}"))
@@ -144,7 +166,7 @@ fn build_fusions(cann_root: &str, fused_950: bool) {
     }
 }
 
-fn build_packed_bf16() {
+fn build_packed_bf16(source: &str) {
     let build_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("ascend-kernels");
     let compiler = std::env::var_os("CXX").unwrap_or_else(|| "c++".into());
     let search_paths = Command::new(compiler)
@@ -165,7 +187,7 @@ fn build_packed_bf16() {
     let includes = std::env::join_paths(includes).expect("join C++ include paths");
     let cmake = std::env::var_os("CMAKE").unwrap_or_else(|| "cmake".into());
     let configured = Command::new(&cmake)
-        .args(["-S", "native/910", "-B"])
+        .args(["-S", source, "-B"])
         .arg(&build_dir)
         .args(["-DCMAKE_BUILD_TYPE=Release", "-DAPXINF_PACKED_BF16=ON", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"])
         .env("CPLUS_INCLUDE_PATH", &includes)
