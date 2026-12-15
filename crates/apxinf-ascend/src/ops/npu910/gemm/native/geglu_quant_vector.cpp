@@ -10,7 +10,8 @@ extern "C" __global__ __aicore__ void geglu_dynamic_quant_vector(
 
 extern "C" __global__ __aicore__ void geglu_paired_dynamic_quant_vector(
     GM_ADDR x, GM_ADDR codes, GM_ADDR scales, uint32_t rows) {
-    GegluDynamicQuant<true, 256>(x, codes, scales, rows);
+    // Match the NZ weight and channel scale packing in try_w8a8_geglu_dynamic_quant.
+    GegluDynamicQuant<true, 64>(x, codes, scales, rows);
 }
 
 #ifndef ASCENDC_CPU_DEBUG

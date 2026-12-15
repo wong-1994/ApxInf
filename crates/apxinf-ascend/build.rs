@@ -17,6 +17,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_add_rms_dynamic_quant_vector)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_add_rounded_rms_norm_vector)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_add_layer_norm)");
+    println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_qkv_cube)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_qkv_bias_vector)");
     let cann_root = std::env::var("ASCEND_HOME_PATH")
         .unwrap_or_else(|_| "/usr/local/Ascend/cann-9.1.0/x86_64-linux".to_string());
@@ -130,6 +131,8 @@ fn build_fusions(cann_root: &str, source: &str, fused_950: bool) {
         println!("cargo:rustc-link-lib=static=apxinf_910b_small_mqa_qk");
         println!("cargo:rustc-cfg=apxinf_910b4_geglu_quant_vector");
         println!("cargo:rustc-link-lib=static=apxinf_910b_geglu_quant_vector");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_language_gate_up_geglu");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_rounded_geglu_quant");
         println!("cargo:rustc-cfg=apxinf_910b4_geglu_vector");
         println!("cargo:rustc-link-lib=static=apxinf_910b_geglu_vector");
         println!("cargo:rustc-cfg=apxinf_910b4_rope_vector");
@@ -137,6 +140,7 @@ fn build_fusions(cann_root: &str, source: &str, fused_950: bool) {
         println!("cargo:rustc-cfg=apxinf_910b4_vision_gelu_quant");
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_gelu_quant");
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_gelu_quant_padded");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_vision_fc1_cube");
         println!("cargo:rustc-cfg=apxinf_910b4_language_dynamic_quant");
         println!("cargo:rustc-link-lib=static=apxinf_910b_language_dynamic_quant");
         println!("cargo:rustc-cfg=apxinf_910b4_add_rms_dynamic_quant_vector");
@@ -145,6 +149,8 @@ fn build_fusions(cann_root: &str, source: &str, fused_950: bool) {
         println!("cargo:rustc-link-lib=static=apxinf_910b_add_rounded_rms_norm_vector");
         println!("cargo:rustc-cfg=apxinf_910b4_vision_add_layer_norm");
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_add_layer_norm");
+        println!("cargo:rustc-cfg=apxinf_910b4_vision_qkv_cube");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_vision_qkv_cube");
         println!("cargo:rustc-cfg=apxinf_910b4_vision_qkv_bias_vector");
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_qkv_bias_vector");
         println!("cargo:rustc-link-lib=dylib=ascend_dump");

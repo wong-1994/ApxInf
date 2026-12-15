@@ -17,7 +17,7 @@ pub(crate) mod fusions;
 pub use fusions::{
     prefer_geglu_dynamic_quant, prefer_language_kv_direct, prefer_qkv_bias_fusion,
     prefer_vision_fc1_addmm, prefer_vision_ffn_fusion, try_action_down_gate, try_action_euler,
-    try_action_input_norm,
+    try_action_input_norm, try_vision_qkv_cube,
 };
 pub mod norm;
 pub mod pointwise;
@@ -209,7 +209,7 @@ pub use attention::{
 #[cfg(feature = "910b-fusions")]
 pub use attention::{
     init_padded_small_mqa_cache, padded_small_mqa, padded_small_mqa_rows,
-    padded_small_mqa_with_scratch,
+    padded_small_mqa_with_packed_value, padded_small_mqa_with_scratch, try_pack_padded_small_mqa_value,
 };
 #[cfg(feature = "action-qkv-rope-910b")]
 pub use attention::{attention, AttentionArgs, AttentionMask, AttentionPolicy};
@@ -249,6 +249,11 @@ pub use norm::{ada_gate_residual, ada_gate_residual_rms_norm, adaptive_rms_norm,
 pub use pointwise::bias_gelu;
 pub use pointwise::{pointwise, PointwiseActivation, PointwiseArgs, PointwiseSemantic};
 pub use rope::{rope, RopeArgs, RopeSemantic};
+#[cfg(feature = "910b-fusions")]
+pub use rope::{
+    rope_with_nz_action_value, rope_with_packed_action_value, rope_with_packed_prefix_value,
+    try_allocate_rope_packed_prefix_value,
+};
 pub use shape_ops::{transpose, cast, cat, expand, sub, div, clamp};
 
 // ── Legacy raw helpers (torch_npu graph alignment) ─────────────────────

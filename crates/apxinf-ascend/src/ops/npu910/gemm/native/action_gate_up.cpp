@@ -8,7 +8,10 @@ constexpr int kRows = 50;
 constexpr int kWidth = 8192;
 constexpr int kInner = 1024;
 constexpr int kNPerCore = 512;
+constexpr int kTileM = 64;
 constexpr int kTileN = 128;
+constexpr int kTileK = 128;
+constexpr int kWeightPanelK = 512;
 constexpr int kNParts = kWidth / kNPerCore;
 
 using A = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
@@ -21,10 +24,22 @@ __aicore__ constexpr auto MakeTiling() {
     config.singleCoreM = kRows;
     config.singleCoreN = kNPerCore;
     config.singleCoreK = kInner;
-    config.basicM = 64;
+    config.basicM = kTileM;
     config.basicN = kTileN;
-    config.basicK = 128;
-    return GetMatmulApiTiling<A, B, C, C>(config);
+    config.basicK = kTileK;
+    config.enableSetBias = false;
+
+    using Single = Std::tuple<Std::integral_constant<int, kRows>,
+        Std::integral_constant<int, kNPerCore>, Std::integral_constant<int, kInner>>;
+    using TileM = Std::integral_constant<int, kTileM>;
+    using TileN = Std::integral_constant<int, kTileN>;
+    using L1 = Std::tuple<TileM, TileN, Std::integral_constant<int, kInner>,
+        Std::integral_constant<int, kWeightPanelK>>;
+    using Base = Std::tuple<TileM, TileN, Std::integral_constant<int, kTileK>>;
+    auto tiling = GetMatmulApiTiling<A, B, C, C, Single, L1, Base>(config);
+    // Reuse one full-K activation panel across columns and double-buffer weights.
+    tiling.depthA1 = tiling.stepKa;
+    return tiling;
 }
 constexpr auto kTiling = MakeTiling();
 }

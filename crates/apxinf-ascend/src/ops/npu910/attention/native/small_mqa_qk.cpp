@@ -7,10 +7,9 @@ namespace {
 constexpr int kQueryRows = 400;
 constexpr int kCacheRows = 1024;
 constexpr int kHeadDim = 256;
-constexpr int kRowsPerCore = 112;
+constexpr int kRowsPerCore = 80;
 constexpr int kKeysPerCore = 256;
 constexpr int kKeyParts = kCacheRows / kKeysPerCore;
-constexpr int kQueryParts = (kQueryRows + kRowsPerCore - 1) / kRowsPerCore;
 
 using A = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using B = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t, true>;
@@ -25,7 +24,17 @@ __aicore__ constexpr auto MakeTiling() {
     config.basicM = kRowsPerCore;
     config.basicN = 128;
     config.basicK = 128;
-    return GetMatmulApiTiling<A, B, C, C>(config);
+    using TileM = Std::integral_constant<int, kRowsPerCore>;
+    using TileN = Std::integral_constant<int, 128>;
+    using TileK = Std::integral_constant<int, 128>;
+    using FullK = Std::integral_constant<int, kHeadDim>;
+    using Single = Std::tuple<TileM, Std::integral_constant<int, kKeysPerCore>, FullK>;
+    using L1 = Std::tuple<TileM, TileN, FullK, FullK>;
+    using Base = Std::tuple<TileM, TileN, TileK>;
+    auto tiling = GetMatmulApiTiling<A, B, C, C, Single, L1, Base>(config);
+    // Five even row groups keep the full query panel resident across two key tiles.
+    tiling.depthA1 = tiling.stepKa;
+    return tiling;
 }
 constexpr auto kTiling = MakeTiling();
 }

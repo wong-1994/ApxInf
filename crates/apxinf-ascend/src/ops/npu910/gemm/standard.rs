@@ -495,22 +495,29 @@ fn pad_vision_fc1_bias(
     bias: &Tensor,
     version: WeightVersion,
     packed_n: usize,
+    wide: bool,
 ) -> Result<Tensor> {
     let n = bias.shape().dims()[0];
-    let key = (device_ptr(bias)?, version.get(), 1, n, 1, packed_n, 0);
+    let key = (device_ptr(bias)?, version.get(), 1, n, 1, packed_n, usize::from(wide));
     if let Some((_, padded)) = ctx.nz_weights.borrow().get(&key) {
         return Ok(padded.clone());
     }
     if crate::runtime::capture_active() {
         return Err(Error::Other("padded FC1 bias must prepare before capture".into()));
     }
+    let dtype = if wide { DType::F32 } else { DType::BF16 };
     let buffer = crate::runtime::execution::buffer::AscendBuffer::alloc_zeros(
-        packed_n * DType::BF16.size_in_bytes(), ctx.device_id(),
+        packed_n * dtype.size_in_bytes(), ctx.device_id(),
     )?;
     let padded = ctx.retain_output(&buffer.as_tensor(
-        apxinf_core::Shape::new(vec![packed_n]), DType::BF16,
+        apxinf_core::Shape::new(vec![packed_n]), dtype,
     )?)?;
-    super::super::aclnn_d2d_copy(buffer.raw_ptr(), device_ptr(bias)?, n, DType::BF16, ctx.raw_stream())?;
+    if wide {
+        let mut active = buffer.as_tensor(bias.shape().clone(), dtype)?;
+        super::super::shape_ops::cast(ctx, bias, dtype, &mut active)?;
+    } else {
+        super::super::aclnn_d2d_copy(buffer.raw_ptr(), device_ptr(bias)?, n, dtype, ctx.raw_stream())?;
+    }
     ctx.nz_weights
         .borrow_mut()
         .insert(key, (bias.clone(), padded.clone()));
@@ -658,7 +665,7 @@ pub fn try_vision_ffn_padded(
         use apxinf_core::Shape;
 
         const PADDED_WIDTH: usize = 4352;
-        let biased = ctx.allocate_output(Shape::new(vec![768, PADDED_WIDTH]), DType::BF16)?;
+        let mut biased = ctx.allocate_output(Shape::new(vec![768, PADDED_WIDTH]), DType::BF16)?;
         let mut codes = ctx.allocate_output(biased.shape().clone(), DType::I8)?;
         let mut rows = ctx.allocate_output(Shape::new(vec![768]), DType::F32)?;
         let output = ctx.allocate_output(Shape::new(vec![768, 1152]), DType::BF16)?;
@@ -668,9 +675,14 @@ pub fn try_vision_ffn_padded(
             &[&biased, &codes, &rows, &output],
         )?;
         let fc1 = pack_nz_bf16_weight(ctx, fc1_weight, version, PADDED_WIDTH)?;
-        let bias = pad_vision_fc1_bias(ctx, fc1_bias, version, PADDED_WIDTH)?;
+        let direct = super::super::fusions::prefer_vision_fc1_cube(input, &biased)?;
+        let bias = pad_vision_fc1_bias(ctx, fc1_bias, version, PADDED_WIDTH, direct)?;
         let fc2 = nz_weight(ctx, fc2_weight, version, PADDED_WIDTH)?;
-        run_addmm_weight_nz(ctx, input, &fc1, &bias, &biased)?;
+        if direct {
+            super::super::fusions::enqueue_vision_fc1_cube(ctx, input, &fc1, &bias, &mut biased)?;
+        } else {
+            run_addmm_weight_nz(ctx, input, &fc1, &bias, &biased)?;
+        }
         super::super::fusions::enqueue_vision_gelu_dynamic_quant(
             ctx, &biased, &mut codes, &mut rows, true,
         )?;
@@ -772,7 +784,8 @@ pub fn try_w8a8_geglu_dynamic_quant(
         const M: usize = 951;
         const K: usize = 2048;
         const N: usize = 32768;
-        const PAIR_WIDTH: usize = 256;
+        // Match the paired Vector kernel's column groups in geglu_quant_vector.cpp.
+        const PAIR_WIDTH: usize = 64;
         let GemmQuantization::W8A8 { row_scales, channel_scales } = gemm.quantization else {
             return Ok(false);
         };
@@ -796,6 +809,11 @@ pub fn try_w8a8_geglu_dynamic_quant(
             )?;
             let weight = pack_nz_i8_weight(ctx, gemm.b, version, K, PAIR_WIDTH)?;
             let channels = pair_geglu_channel_scales(ctx, channel_scales, version, PAIR_WIDTH)?;
+            if super::super::fusions::try_language_gate_up_geglu(
+                ctx, gemm, &weight, &channels, codes, scales,
+            )? {
+                return Ok(true);
+            }
             let descriptor = crate::runtime::acl_tensor::AclTensor::from_device_nz_i8(
                 device_ptr(&weight)?, K, N,
             );

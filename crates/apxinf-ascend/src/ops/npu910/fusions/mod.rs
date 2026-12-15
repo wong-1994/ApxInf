@@ -54,14 +54,18 @@ fn flags() -> &'static std::collections::HashMap<&'static str, Option<bool>> {
             ("action_down_split_k", "APXINF_910B_ACTION_DOWN_SPLIT_K"),
             ("small_mqa", "APXINF_910B_SMALL_MQA"),
             ("small_mqa_qk", "APXINF_910B_SMALL_MQA_QK"),
+            ("small_mqa_packed_value", "APXINF_910B_SMALL_MQA_PACKED_VALUE"),
             ("v_qkv_bias", "APXINF_910B_V_QKV_BIAS"),
+            ("v_qkv_cube", "APXINF_910B_V_QKV_CUBE"),
             ("v_ffn_fuse", "APXINF_910B_V_FFN_FUSE"),
             ("v_fc1_addmm", "APXINF_910B_V_FC1_ADDMM"),
+            ("v_fc1_cube", "APXINF_910B_V_FC1_CUBE"),
             ("v_add_layer_norm", "APXINF_910B_V_ADD_LAYER_NORM"),
             ("v_gelu_dynamic_quant", "APXINF_910B_V_GELU_DYNAMIC_QUANT"),
             ("v_ffn_padded", "APXINF_910B_V_FFN_PADDED"),
             ("l_dynamic_quant", "APXINF_910B_L_DYNAMIC_QUANT"),
             ("l_kv_direct", "APXINF_910B_L_KV_DIRECT"),
+            ("l_rope_packed_prefix", "APXINF_910B_L_ROPE_PACKED_PREFIX"),
             ("l_rope_v2", "APXINF_910B_L_ROPE_V2"),
             ("v_bias_gelu", "APXINF_910B_V_BIAS_GELU"),
             ("v_qkv_bias_v2", "APXINF_910B_V_QKV_BIAS_V2"),
@@ -137,6 +141,18 @@ pub(super) fn prefer_geglu_paired_dynamic_quant(rows: usize, packed_cols: usize)
 
 pub(super) fn prefer_small_mqa() -> bool {
     is_910b4() && fusion_flag("small_mqa", true)
+}
+
+#[cfg(apxinf_910b4_rope_vector)]
+pub(super) fn prefer_packed_small_mqa_value() -> bool {
+    prefer_small_mqa() && fusion_flag("small_mqa_packed_value", true)
+}
+
+#[cfg(apxinf_910b4_rope_vector)]
+pub(super) fn prefer_rope_packed_prefix_value() -> bool {
+    prefer_packed_small_mqa_value()
+        && fusion_flag("l_rope_packed_prefix", true)
+        && !experiment_flag("l_rope_v2")
 }
 
 pub(super) fn prefer_add_rms_dynamic_quant() -> bool {
@@ -508,6 +524,75 @@ pub(super) fn enqueue_rope(
     })
 }
 
+#[cfg(apxinf_910b4_rope_vector)]
+pub(super) fn enqueue_rope_with_packed_action_value(
+    ctx: &AscendNewContext,
+    a: &RopeArgs<'_>,
+    packed_value: &Tensor,
+    cos: usize,
+    sin: usize,
+    store_dense_value: bool,
+) -> Result<()> {
+    let row_bytes = 256 * DType::BF16.size_in_bytes();
+    let nz_row_bytes = 16 * DType::BF16.size_in_bytes();
+    let offset = a.kv_output_offset;
+    let suffix = |tensor, row_bytes| -> Result<*mut c_void> {
+        Ok((super::gemm::device_ptr(tensor)? + offset * row_bytes) as *mut _)
+    };
+    let dense_value = if store_dense_value {
+        suffix(a.v, row_bytes)?
+    } else {
+        std::ptr::null_mut()
+    };
+    status(unsafe {
+        launch_pi05_action_rope_packed_value(
+            ctx.raw_stream(),
+            ptr(a.qkv)?,
+            cos as *mut _,
+            sin as *mut _,
+            ptr(a.q)?,
+            suffix(a.k, row_bytes)?,
+            dense_value,
+            suffix(packed_value, nz_row_bytes)?,
+            vector_blocks(ctx, 17)?,
+        )
+    })
+}
+
+#[cfg(apxinf_910b4_rope_vector)]
+pub(super) fn enqueue_rope_with_packed_prefix_value(
+    ctx: &AscendNewContext,
+    a: &RopeArgs<'_>,
+    packed_value: &Tensor,
+    cos: usize,
+    sin: usize,
+) -> Result<()> {
+    status(unsafe {
+        launch_pi05_prefix_rope_packed_value(
+            ctx.raw_stream(),
+            ptr(a.qkv)?,
+            cos as *mut _,
+            sin as *mut _,
+            ptr(a.q)?,
+            ptr(a.k)?,
+            ptr(a.v)?,
+            ptr(packed_value)?,
+            vector_blocks(ctx, 40)?,
+        )
+    })
+}
+
+#[cfg(apxinf_910b4_rope_vector)]
+pub(super) fn enqueue_pack_padded_mqa_value(
+    ctx: &AscendNewContext,
+    value: &Tensor,
+    packed_value: &Tensor,
+) -> Result<()> {
+    status(unsafe {
+        launch_pi05_pack_prefix_value(ctx.raw_stream(), ptr(value)?, ptr(packed_value)?)
+    })
+}
+
 /// Vision FC1 bias+GELU, bit-exact with Add->Gelu (real-op probe on 910B).
 pub(super) fn supports_bias_gelu(
     ctx: &AscendNewContext,
@@ -811,6 +896,55 @@ pub(super) fn enqueue_geglu_dynamic_quant(
     })
 }
 
+/// The caller has validated the fixed [951, 32768] projection and paired NZ bindings.
+#[cfg(apxinf_910b4_geglu_quant_vector)]
+pub(super) fn try_language_gate_up_geglu(
+    ctx: &AscendNewContext,
+    gemm: &super::gemm::GemmArgs<'_>,
+    weight: &Tensor,
+    channels: &Tensor,
+    codes: &mut Tensor,
+    scales: &mut Tensor,
+) -> Result<bool> {
+    use super::gemm::GemmQuantization;
+
+    const ROWS: u32 = 951;
+    const CUBE_BLOCKS: u32 = 20;
+    const VECTOR_BLOCKS: u32 = 2 * CUBE_BLOCKS;
+    const ACTIVATED_BYTES: usize = ROWS as usize * 16384 * size_of::<u16>();
+    const SLOT_BYTES: usize = CUBE_BLOCKS as usize * 2 * 256 * 128 * size_of::<i32>();
+    const _: () = assert!(SLOT_BYTES <= ACTIVATED_BYTES && ACTIVATED_BYTES % 32 == 0);
+
+    let GemmQuantization::W8A8 { row_scales, .. } = gemm.quantization else {
+        return Ok(false);
+    };
+    let [input, weight, rows, channels, staging, codes, scales] = [
+        ptr(gemm.a)?, ptr(weight)?, ptr(row_scales)?, ptr(channels)?,
+        ptr(gemm.out)?, ptr(codes)?, ptr(scales)?,
+    ];
+    if vector_blocks(ctx, VECTOR_BLOCKS)? != VECTOR_BLOCKS
+        || [input, weight, rows, channels, staging, codes, scales]
+            .iter().any(|&address| (address as usize) % 32 != 0)
+    {
+        return Ok(false);
+    }
+    // Compact BF16 activations occupy the first half of the stage. Put the
+    // two INT32 slots per Cube block in the disjoint second half.
+    let slots = (staging as usize + ACTIVATED_BYTES) as *mut c_void;
+    let stream = ctx.raw_stream();
+    status(unsafe {
+        aclrtlaunch_pi05_language_gate_up_geglu(
+            CUBE_BLOCKS, stream, input, weight, rows, channels, slots, staging,
+        )
+    })?;
+    status(unsafe {
+        aclrtlaunch_pi05_quantize_rounded_geglu(
+            VECTOR_BLOCKS, stream, staging, codes, scales, ROWS,
+        )
+    })?;
+    Ok(true)
+}
+
 #[cfg(apxinf_910b4_language_dynamic_quant)]
 pub(super) fn prefer_language_dynamic_quant() -> bool {
     is_910b4() && fusion_flag("l_dynamic_quant", true)
@@ -835,6 +969,28 @@ pub(super) fn prefer_vision_gelu_dynamic_quant() -> bool {
 #[cfg(apxinf_910b4_vision_gelu_quant)]
 pub(super) fn prefer_vision_ffn_padded() -> bool {
     prefer_vision_gelu_dynamic_quant() && fusion_flag("v_ffn_padded", true)
+}
+
+#[cfg(apxinf_910b4_vision_gelu_quant)]
+pub(super) fn prefer_vision_fc1_cube(input: &Tensor, output: &Tensor) -> Result<bool> {
+    Ok(fusion_flag("v_fc1_cube", true)
+        && ptr(input)? as usize % 32 == 0
+        && ptr(output)? as usize % 32 == 0)
+}
+
+#[cfg(apxinf_910b4_vision_gelu_quant)]
+pub(super) fn enqueue_vision_fc1_cube(
+    ctx: &AscendNewContext,
+    input: &Tensor,
+    weight: &Tensor,
+    bias: &Tensor,
+    output: &mut Tensor,
+) -> Result<()> {
+    status(unsafe {
+        aclrtlaunch_pi05_vision_fc1_cube(
+            18, ctx.raw_stream(), ptr(input)?, ptr(weight)?, ptr(bias)?, ptr(output)?,
+        )
+    })
 }
 
 #[cfg(apxinf_910b4_vision_gelu_quant)]
@@ -985,7 +1141,7 @@ pub(super) fn try_padded_small_mqa_qk(
     if is_910b4() && fusion_flag("small_mqa_qk", true) {
         status(unsafe {
             aclrtlaunch_pi05_padded_small_mqa_qk(
-                16, ctx.raw_stream(), ptr(query)?, ptr(key)?, ptr(logits)?,
+                20, ctx.raw_stream(), ptr(query)?, ptr(key)?, ptr(logits)?,
             )
         })?;
         return Ok(true);
@@ -1013,7 +1169,7 @@ pub(super) fn enqueue_small_mqa_scaled_softmax(
                 ctx.raw_stream(),
                 input,
                 output,
-                vector_blocks(ctx, 32)?,
+                vector_blocks(ctx, 40)?,
             )
         });
     }
@@ -1084,6 +1240,73 @@ fn geglu_blocks(ctx: &AscendNewContext, rows: usize, cols: usize) -> Result<u32>
     // one's drain. Above aiv*2 units the cap takes over and behaviour is unchanged (the LLM
     // shape, 1902 units, still gets all 56 cores).
     Ok((units / 2).max(1).min(aiv))
+}
+
+/// Project and add bias in FP32 before writing three BF16 vision QKV tensors.
+pub fn try_vision_qkv_cube(
+    ctx: &AscendNewContext,
+    input: &Tensor,
+    weight: &Tensor,
+    bias: &Tensor,
+    version: super::gemm::WeightVersion,
+    policy: &super::gemm::GemmPolicy,
+    outputs: [&mut Tensor; 3],
+) -> Result<bool> {
+    #[cfg(apxinf_910b4_vision_qkv_cube)]
+    {
+        use super::gemm::{device_ptr, nz_bf16_weight, validate_bindings, GemmImpl};
+
+        let [q, k, v] = outputs;
+        if !is_910b4()
+            || !fusion_flag("v_qkv_cube", true)
+            || policy.impl_preference != GemmImpl::AclnnMatmul
+            || policy.accumulation_dtype != DType::F32
+            || input.shape().dims() != [768, 1152]
+            || weight.shape().dims() != [1152, 3456]
+            || bias.shape().dims() != [3456]
+            || [q.shape(), k.shape(), v.shape()].iter().any(|shape| shape.dims() != [768, 16, 72])
+            || !supported(ctx, &[input, weight, bias, q, k, v])
+        {
+            return Ok(false);
+        }
+        validate_bindings(ctx, &[input, weight, bias], &[q, k, v])?;
+        let [a, q, k, v] = [ptr(input)?, ptr(q)?, ptr(k)?, ptr(v)?];
+        if [a, q, k, v].iter().any(|&address| address as usize % 32 != 0) {
+            return Ok(false);
+        }
+
+        let packed = nz_bf16_weight(ctx, weight, version)?;
+        let key = (device_ptr(bias)?, version.get(), 1, bias.numel(), 1, bias.numel(), 1);
+        let cached = ctx.nz_weights.borrow().get(&key).map(|(_, widened)| widened.clone());
+        let widened = match cached {
+            Some(tensor) => tensor,
+            None => {
+                if crate::runtime::capture_active() {
+                    return Err(Error::Other("vision QKV bias must prepare before capture".into()));
+                }
+                let buffer = crate::runtime::execution::buffer::AscendBuffer::alloc_zeros(
+                    bias.numel() * DType::F32.size_in_bytes(), ctx.device_id(),
+                )?;
+                let mut tensor = ctx.retain_output(
+                    &buffer.as_tensor(bias.shape().clone(), DType::F32)?,
+                )?;
+                super::shape_ops::cast(ctx, bias, DType::F32, &mut tensor)?;
+                ctx.nz_weights.borrow_mut().insert(key, (bias.clone(), tensor.clone()));
+                tensor
+            }
+        };
+        status(unsafe {
+            aclrtlaunch_pi05_vision_qkv_cube(
+                18, ctx.raw_stream(), a, ptr(&packed)?, ptr(&widened)?, q, k, v,
+            )
+        })?;
+        return Ok(true);
+    }
+    #[cfg(not(apxinf_910b4_vision_qkv_cube))]
+    {
+        let _ = (ctx, input, weight, bias, version, policy, outputs);
+        Ok(false)
+    }
 }
 
 /// Vision MHA QKV split + bias, one bounded pass over `[rows, (qh+2kh)*dim]`.

@@ -14,6 +14,8 @@ use crate::runtime::execution::context::AscendNewContext;
 const SMALL_MQA_LIVE_KEYS: usize = 1001;
 #[cfg(feature = "910b-fusions")]
 const SMALL_MQA_PADDED_KEYS: usize = 1024;
+#[cfg(feature = "910b-fusions")]
+pub(in crate::ops::npu910) const SMALL_MQA_PACKED_VALUE_SHAPE: [usize; 4] = [16, 64, 16, 16];
 
 // ── Args structs ──────────────────────────────────────────────────────
 
@@ -159,7 +161,7 @@ fn attention_impl(
         && args.output_scale == 1.0
         && super::super::fusions::prefer_small_mqa()
     {
-        return small_mqa(ctx, args, SMALL_MQA_LIVE_KEYS, None);
+        return small_mqa(ctx, args, SMALL_MQA_LIVE_KEYS, None, None);
     }
 
     // Create ACL tensors for Q, K, V, Out
@@ -265,6 +267,27 @@ pub fn init_padded_small_mqa_cache(
     super::super::fusions::enqueue_init_padded_small_mqa_cache(ctx, key, value)
 }
 
+/// Pack the 951 BF16 prefix rows into the padded MQA PV operand and zero
+/// the remaining rows. Action RoPE replaces rows 951 through 1000 per step.
+#[cfg(feature = "910b-fusions")]
+pub fn try_pack_padded_small_mqa_value(
+    ctx: &AscendNewContext,
+    value: &Tensor,
+) -> Result<Option<Tensor>> {
+    #[cfg(apxinf_910b4_rope_vector)]
+    if super::super::fusions::prefer_packed_small_mqa_value()
+        && value.shape().dims() == [SMALL_MQA_PADDED_KEYS, 256]
+        && value.dtype() == DType::BF16
+    {
+        let packed = ctx.allocate_output(Shape::new(SMALL_MQA_PACKED_VALUE_SHAPE.to_vec()), DType::BF16)?;
+        super::super::gemm::validate_bindings(ctx, &[value], &[&packed])?;
+        super::super::fusions::enqueue_pack_padded_mqa_value(ctx, value, &packed)?;
+        return Ok(Some(packed));
+    }
+    let _ = (ctx, value);
+    Ok(None)
+}
+
 /// Run unmasked, scaled BF16 MQA with initialized padding in the physical KV buffers.
 #[cfg(feature = "910b-fusions")]
 pub fn padded_small_mqa(
@@ -284,6 +307,19 @@ pub fn padded_small_mqa_with_scratch(
     live_keys: usize,
     scores: Option<&mut Tensor>,
 ) -> Result<()> {
+    padded_small_mqa_with_packed_value(ctx, args, live_keys, scores, None)
+}
+
+/// Run padded MQA, optionally taking the value rows from the BF16 NZ cache
+/// initialized by `try_pack_padded_small_mqa_value` and updated by action RoPE.
+#[cfg(feature = "910b-fusions")]
+pub fn padded_small_mqa_with_packed_value(
+    ctx: &AscendNewContext,
+    args: AttentionArgs<'_>,
+    live_keys: usize,
+    scores: Option<&mut Tensor>,
+    packed_value: Option<&Tensor>,
+) -> Result<()> {
     if padded_small_mqa_rows(&[50, 8, 256], live_keys, 1).is_none()
         || args.query.shape().dims() != [1, 50, 8, 256]
         || args.key.shape().dims() != [1, SMALL_MQA_PADDED_KEYS, 1, 256]
@@ -295,10 +331,13 @@ pub fn padded_small_mqa_with_scratch(
         || args.mask != AttentionMask::None
         || !matches!(args.scale, 0.0 | 0.0625)
         || args.output_scale != 1.0
+        || packed_value.is_some_and(|value| {
+            value.dtype() != DType::BF16 || value.shape().dims() != SMALL_MQA_PACKED_VALUE_SHAPE
+        })
     {
         return Err(Error::Other("invalid padded small MQA bindings".into()));
     }
-    small_mqa(ctx, args, SMALL_MQA_PADDED_KEYS, scores)
+    small_mqa(ctx, args, SMALL_MQA_PADDED_KEYS, scores, packed_value)
 }
 
 // All eight query heads share one key/value head. Flattening S and H
@@ -309,11 +348,12 @@ fn small_mqa(
     args: AttentionArgs<'_>,
     kv_rows: usize,
     scores: Option<&mut Tensor>,
+    packed_value: Option<&Tensor>,
 ) -> Result<()> {
     use crate::runtime::acl_tensor::AclTensor;
     use crate::runtime::ffi::aclnn;
 
-    let inputs = [args.query, args.key, args.value];
+    let inputs = [args.query, args.key, packed_value.unwrap_or(args.value)];
     let q_shape = Shape::new(vec![400, 256]);
     let score_shape = Shape::new(vec![400, kv_rows]);
     let kv_shape = Shape::new(vec![kv_rows, 256]);
@@ -369,9 +409,14 @@ fn small_mqa(
     }
     super::super::fusions::enqueue_small_mqa_scaled_softmax(ctx, logits, probs.as_mut())?;
     let probabilities = probs.as_ref().unwrap_or(logits);
+    let value = if let Some(packed) = packed_value {
+        AclTensor::from_device_nz_bf16(device_ptr(packed)?, kv_rows, 256)
+    } else {
+        desc(args.value, &kv_shape, &[kv_storage_rows, 256])?
+    };
     mm(
         &desc(probabilities, &score_shape, &[400, kv_storage_rows])?,
-        &desc(args.value, &kv_shape, &[kv_storage_rows, 256])?,
+        &value,
         &desc(args.out, &q_shape, &[400, 256])?,
         "aclnnMm (MQA PV)",
     )

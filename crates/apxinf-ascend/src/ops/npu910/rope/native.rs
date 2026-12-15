@@ -1,6 +1,47 @@
 use std::ffi::c_void;
 
 extern "C" {
+    #[cfg(apxinf_910b4_vision_qkv_cube)]
+    pub(in crate::ops::npu910) fn aclrtlaunch_pi05_vision_qkv_cube(
+        blocks: u32,
+        stream: *mut c_void,
+        input: *mut c_void,
+        weight: *mut c_void,
+        bias: *mut c_void,
+        q: *mut c_void,
+        k: *mut c_void,
+        v: *mut c_void,
+    ) -> i32;
+    #[cfg(apxinf_910b4_rope_vector)]
+    pub(in crate::ops::npu910) fn launch_pi05_action_rope_packed_value(
+        stream: *mut c_void,
+        x: *mut c_void,
+        cos: *mut c_void,
+        sin: *mut c_void,
+        q: *mut c_void,
+        k: *mut c_void,
+        v: *mut c_void,
+        packed_value: *mut c_void,
+        blocks: u32,
+    ) -> i32;
+    #[cfg(apxinf_910b4_rope_vector)]
+    pub(in crate::ops::npu910) fn launch_pi05_prefix_rope_packed_value(
+        stream: *mut c_void,
+        x: *mut c_void,
+        cos: *mut c_void,
+        sin: *mut c_void,
+        q: *mut c_void,
+        k: *mut c_void,
+        v: *mut c_void,
+        packed_value: *mut c_void,
+        blocks: u32,
+    ) -> i32;
+    #[cfg(apxinf_910b4_rope_vector)]
+    pub(in crate::ops::npu910) fn launch_pi05_pack_prefix_value(
+        stream: *mut c_void,
+        value: *mut c_void,
+        packed_value: *mut c_void,
+    ) -> i32;
     #[cfg(apxinf_910b4_rope_vector)]
     pub(crate) fn launch_rope_vector(
         stream: *mut c_void,

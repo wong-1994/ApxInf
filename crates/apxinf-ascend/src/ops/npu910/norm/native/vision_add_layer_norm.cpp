@@ -6,19 +6,29 @@ using namespace AscendC;
 namespace {
 constexpr uint32_t Rows = 768;
 constexpr uint32_t Cols = 1152;
-constexpr uint32_t TileRows = 4;
-constexpr uint32_t RowsPerBlock = 20;
-constexpr uint32_t Blocks = (Rows + RowsPerBlock - 1) / RowsPerBlock;
+constexpr uint32_t TileRows = 6;
+constexpr uint32_t Blocks = 40;
 constexpr uint32_t Repeat = 64;
 constexpr uint32_t BlockFloats = 8;
+
+__aicore__ inline void LoadInputTile(
+    TQue<QuePosition::VECIN, 2>& queue, const GlobalTensor<bfloat16_t>& input,
+    const GlobalTensor<bfloat16_t>& residual, uint32_t offset) {
+    constexpr uint32_t Elements = TileRows * Cols;
+    auto packed = queue.AllocTensor<bfloat16_t>();
+    DataCopy(packed, input[offset], Elements);
+    DataCopy(packed[Elements], residual[offset], Elements);
+    queue.EnQue(packed);
+}
 
 __aicore__ inline void RunAddLayerNorm(
     GM_ADDR input, GM_ADDR residual, GM_ADDR bias, GM_ADDR weight, GM_ADDR normBias,
     GM_ADDR hidden, GM_ADDR normalized, float eps) {
-    static_assert(Rows % TileRows == 0 && RowsPerBlock % TileRows == 0);
+    static_assert(Rows % TileRows == 0 && Rows / TileRows >= Blocks);
     constexpr uint32_t Elements = TileRows * Cols;
-    const uint32_t first = GetBlockIdx() * RowsPerBlock;
-    const uint32_t end = first + RowsPerBlock < Rows ? first + RowsPerBlock : Rows;
+    constexpr uint32_t Tiles = Rows / TileRows;
+    const uint32_t first = GetBlockIdx() * Tiles / Blocks * TileRows;
+    const uint32_t end = (GetBlockIdx() + 1) * Tiles / Blocks * TileRows;
 
     GlobalTensor<bfloat16_t> gx, gr, gb, gw, gn, gh, gy;
     gx.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(input));
@@ -30,12 +40,13 @@ __aicore__ inline void RunAddLayerNorm(
     gy.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(normalized));
 
     TPipe pipe;
-    TQue<QuePosition::VECIN, 1> paramQueue, inputQueue;
-    TQue<QuePosition::VECOUT, 1> outputQueue;
+    TQue<QuePosition::VECIN, 1> paramQueue;
+    TQue<QuePosition::VECIN, 2> inputQueue;
+    TQue<QuePosition::VECOUT, 2> outputQueue;
     TBuf<TPosition::VECCALC> paramBuffer, valueBuffer, workBuffer, statsBuffer;
     pipe.InitBuffer(paramQueue, 1, 3 * Cols * sizeof(bfloat16_t));
-    pipe.InitBuffer(inputQueue, 1, 2 * Elements * sizeof(bfloat16_t));
-    pipe.InitBuffer(outputQueue, 1, 2 * Elements * sizeof(bfloat16_t));
+    pipe.InitBuffer(inputQueue, 2, 2 * Elements * sizeof(bfloat16_t));
+    pipe.InitBuffer(outputQueue, 2, 2 * Elements * sizeof(bfloat16_t));
     pipe.InitBuffer(paramBuffer, 3 * Cols * sizeof(float));
     pipe.InitBuffer(valueBuffer, Elements * sizeof(float));
     pipe.InitBuffer(workBuffer, Elements * sizeof(float));
@@ -59,12 +70,12 @@ __aicore__ inline void RunAddLayerNorm(
     Duplicate(ones, 1.0f, BlockFloats);
     constexpr uint32_t rowShape[] = {TileRows, Cols};
     const BinaryRepeatParams rowScalar{1, 1, 0, 8, 8, 0};
+    LoadInputTile(inputQueue, gx, gr, first * Cols);
     for (uint32_t row = first; row < end; row += TileRows) {
         const uint32_t offset = row * Cols;
-        auto packed = inputQueue.AllocTensor<bfloat16_t>();
-        DataCopy(packed, gx[offset], Elements);
-        DataCopy(packed[Elements], gr[offset], Elements);
-        inputQueue.EnQue(packed);
+        if (row + TileRows < end) {
+            LoadInputTile(inputQueue, gx, gr, offset + Elements);
+        }
         auto in = inputQueue.DeQue<bfloat16_t>();
         Cast(values, in, RoundMode::CAST_NONE, Elements);
         Cast(work, in[Elements], RoundMode::CAST_NONE, Elements);

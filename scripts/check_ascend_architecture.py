@@ -15,9 +15,9 @@ COMPOSITION = {
     "attention": {"gemm", "fusions"},
     "gemm": {"shape_ops", "fusions"},
     "norm": {"gemm", "fusions"},
-    "rope": {"fusions"},
+    "rope": {"attention", "fusions", "gemm"},
     "pointwise": {"fusions"},
-    "fusions": {"attention", "gemm", "norm", "pointwise", "rope"},
+    "fusions": {"attention", "gemm", "norm", "pointwise", "rope", "shape_ops"},
 }
 
 

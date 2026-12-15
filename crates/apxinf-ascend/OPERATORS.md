@@ -9,8 +9,9 @@ Safe APIs are exported from `apxinf_ascend::l3::ops`.
 | `try_gemm_bias_nz` | BF16 `[M,K] @ [K,N] + [N]` with aligned immutable weights and unit coefficients; bias precedes BF16 writeback | ACLNN AddmmWeightNz |
 | `gemm_geglu` with BF16 action geometry | BF16 `[50,1024] @ [1024,8192]` with immutable NZ weights, then GeGLU | 16-core fixed-tiling Cube projection and Vector GeGLU, with tile-major BF16 staging when at least 24 Vector cores are available, with `910b-fusions` on Ascend 910B4. `APXINF_910B_ACTION_GATE_UP=0` restores the ACLNN projection |
 | `gemm_geglu` with W8A8 | Above projection to float `[M,2N]`, followed by the same GeGLU as BF16 | QuantMatmulV4 + bounded single-output AscendC GeGLU (ACLNN fallback) |
+| PI0.5 paired language gate/up and GeGLU quantization | INT8 `[951,2048]` × paired INT8 NZ `[2048,32768]`, FP32 row and channel scales, BF16 rounding before and after GeGLU, whole-row dynamic INT8 quantization | Ascend910B4 mixed Cube/Vector compact BF16 writeback plus Vector quantization |
 | `geglu_dynamic_quant` | BF16 `[951,32768]` -> I8 `[951,16384]` and F32 `[951]`; symmetric quantization of BF16-rounded GeGLU | Independently registered AscendC Vector kernel with `910b-fusions` on Ascend 910B4 |
-| `padded_small_mqa` | BF16 query `[1,50,8,256]` and K/V `[1,1024,1,256]` with 1001 live keys; scaled softmax excludes the padded columns | Fixed-tiling Cube QK, independently registered Vector softmax, and ACLNN Mm for PV on Ascend 910B4 |
+| `padded_small_mqa` | BF16 query `[1,50,8,256]` and K/V `[1,1024,1,256]` with 1001 live keys; scaled softmax excludes the padded columns | Fixed-tiling Cube QK, independently registered Vector softmax with ten query rows per core on a 40-core launch, and ACLNN Mm for PV on Ascend 910B4 |
 | `try_action_input_norm` | BF16 action projection `[50,1024]`, bias `[1024]`, and modulation `[3072]`. Emits the BF16 biased residual and its adaptive RMS normalization | Vector kernel with `910b-fusions` on Ascend 910B4. `APXINF_910B_ACTION_INPUT_NORM=0` selects separate operations |
 | `try_action_euler` | BF16 state and velocity `[50,32]`, BF16 velocity bias `[32]`, FP32 step size; rounds to BF16 after bias, scaling, and state add | Single Vector block with `910b-fusions` on Ascend 910B4. `APXINF_910B_ACTION_EULER=0` selects separate pointwise operations |
 | `try_add_rms_dynamic_quant` | Two BF16 `[951,2048]` inputs and BF16 `[2048]` norm weight -> BF16 residual, I8 `[951,2048]` codes and F32 `[951]` scales; quantizes the BF16-rounded normalization without smoothing | Fused AscendC kernel with `910b-fusions` on Ascend 910B4 |
@@ -84,8 +85,13 @@ prefer immutable-weight GEMM followed by the bounded row-blocked bias and
 split kernel. On 910B4, the 768-row, 1152-channel case uses an independently
 registered Vector kernel that assigns contiguous four-row tiles to each
 block. Set `APXINF_910B_V_QKV_BIAS=0` to use the pre-split bias path.
-The fused vision stack reuses the packed projection and split Q/K/V storage
-across its layers after each attention call has consumed them.
+The fused vision stack reuses Q/K/V storage across its layers after each
+attention call has consumed it. With INT8 FC2 and the measured 910B4 geometry,
+an 18-block Cube kernel can project directly into the three BF16 Q/K/V tensors.
+It packs the immutable BF16 weight in NZ and widens the bias during warmup.
+The Cube epilogue adds bias in FP32 before the single BF16 writeback. Set
+`APXINF_910B_V_QKV_CUBE=0` to use the separate projection and bias/split,
+which reuse the packed projection storage across layers.
 
 On 910B4, the PI0.5 vision stack uses the fused FC2 bias, residual add
 and next LayerNorm schedule by default for 768 rows, width 1152 and INT8
@@ -98,7 +104,9 @@ residual and normalized outputs independently to BF16. Set
 `APXINF_910B_V_ADD_LAYER_NORM=0` to use CANN AddLayerNorm.
 
 For the 768-row vision FFN on 910B4, immutable BF16 FC1 weights and
-bias are zero-padded from 4304 to 4352 outputs. The Vector kernel loads
+bias are zero-padded from 4304 to 4352 outputs. FC1 adds the prepared FP32
+bias in Cube and writes BF16 rows directly. Set `APXINF_910B_V_FC1_CUBE=0`
+to use CANN AddmmWeightNz for the padded projection. The Vector kernel loads
 contiguous BF16 rows, applies GELU, rounds to BF16 and emits INT8 codes and
 one no-smooth FP32 activation scale per row. W8A8 FC2 uses zero-extended
 NZ weight storage with the original active codes and channel scales.
@@ -123,11 +131,21 @@ PI0.5 reserves physical `[1024,256]` KV buffers and initializes their 23
 padding rows once per prefix. The W8A8 language stack writes its prefix K/V
 directly into these buffers. Set `APXINF_910B_L_KV_DIRECT=0` to use separate
 prefix buffers and copies. Both matrix multiplies use the aligned pitch.
-The softmax stages up to 13 rows per tile, reduces over the 1001 live
-columns and clears its padded probability lanes before the second matrix
+The padded softmax stages ten query rows per Vector core, reduces over
+the 1001 live columns and clears its padded probability lanes before the second matrix
 multiply. The query sequence and head dimensions are flattened in BSND
 order. The fixed Cube tiling reads the transposed key directly from the
-padded cache. Set `APXINF_910B_SMALL_MQA_QK=0` to use ACLNN Mm with a
-transpose view. Callers with exactly 1001 storage rows use the compact
-matrix multiplies and pad-aware softmax.
+padded cache. Twenty Cube blocks cover five 80-row query groups and four
+256-key groups. Each block keeps its full-K query panel in L1 across the
+two key tiles. Set `APXINF_910B_SMALL_MQA_QK=0` to use ACLNN Mm with a
+transpose view. For direct language KV writes, the 951-row RoPE kernel also
+stores eight adjacent value rows at a time in the NZ operand and clears its
+tail for action PV. Set
+`APXINF_910B_L_ROPE_PACKED_PREFIX=0` to use the separate prefix pack.
+The action RoPE kernel updates the NZ operand's 50
+suffix rows each step. Full inference writes the suffix only to NZ when
+using packed PV. Caller-visible and diagnostic paths retain ND suffix
+writes. Set `APXINF_910B_SMALL_MQA_PACKED_VALUE=0` to use ND for
+PV. Callers with exactly 1001 storage rows use the compact matrix
+multiplies and pad-aware softmax.
 Set `APXINF_910B_SMALL_MQA=0` to select FlashAttentionScore for this geometry.

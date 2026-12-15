@@ -403,6 +403,7 @@ fn mqa_bf16(
     key_tokens: usize,
     _allow_padded_cache: bool,
     _score_slot: Option<&mut Option<Tensor>>,
+    _packed_value: Option<&Tensor>,
 ) -> Result<Tensor> {
     let q = query.shape().dims();
     let k = key.shape().dims();
@@ -465,8 +466,8 @@ fn mqa_bf16(
         } else {
             None
         };
-        crate::ascend_pi05::backend::ops::padded_small_mqa_with_scratch(
-            ctx, args, key_tokens, scores,
+        crate::ascend_pi05::backend::ops::padded_small_mqa_with_packed_value(
+            ctx, args, key_tokens, scores, _packed_value,
         )?;
         return output.reshape(query.shape().clone());
     }
@@ -613,6 +614,12 @@ fn split_qkv_rope_bf16(
     Ok(QkvTensors { q, k, v })
 }
 
+enum PackedRopeValue<'a> {
+    #[cfg(feature = "ascend-910b-fusions")]
+    Prefix(&'a mut Tensor),
+    Suffix(&'a Tensor, bool),
+}
+
 #[allow(clippy::too_many_arguments)]
 fn split_qkv_rope_into_cache_bf16(
     ctx: &Context,
@@ -626,6 +633,7 @@ fn split_qkv_rope_into_cache_bf16(
     key_cache: &Tensor,
     value_cache: &Tensor,
     cache_offset: usize,
+    _packed_value: Option<PackedRopeValue<'_>>,
 ) -> Result<Tensor> {
     let shape = qkv.shape().dims();
     let expected_width = (q_heads + 2 * kv_heads)
@@ -639,23 +647,33 @@ fn split_qkv_rope_into_cache_bf16(
     let mut q = ctx.allocate_output(Shape::new(vec![shape[0], q_heads, head_dim]), DType::BF16)?;
     let mut key_cache = key_cache.clone();
     let mut value_cache = value_cache.clone();
-    l3_rope(
-        ctx,
-        RopeArgs {
-            semantic: RopeSemantic::SplitQkvRope,
-            qkv,
-            bias,
-            q: &mut q,
-            k: &mut key_cache,
-            v: &mut value_cache,
-            q_heads,
-            kv_heads,
-            head_dim,
-            theta,
-            position_offset,
-            kv_output_offset: cache_offset,
-        },
-    )?;
+    let args = RopeArgs {
+        semantic: RopeSemantic::SplitQkvRope,
+        qkv,
+        bias,
+        q: &mut q,
+        k: &mut key_cache,
+        v: &mut value_cache,
+        q_heads,
+        kv_heads,
+        head_dim,
+        theta,
+        position_offset,
+        kv_output_offset: cache_offset,
+    };
+    #[cfg(feature = "ascend-910b-fusions")]
+    if let Some(packed_value) = _packed_value {
+        use crate::ascend_pi05::backend::ops::{
+            rope_with_nz_action_value, rope_with_packed_action_value, rope_with_packed_prefix_value,
+        };
+        match packed_value {
+            PackedRopeValue::Prefix(value) => rope_with_packed_prefix_value(ctx, args, value)?,
+            PackedRopeValue::Suffix(value, true) => rope_with_packed_action_value(ctx, args, value)?,
+            PackedRopeValue::Suffix(value, false) => rope_with_nz_action_value(ctx, args, value)?,
+        }
+        return Ok(q);
+    }
+    l3_rope(ctx, args)?;
     Ok(q)
 }
 
@@ -824,7 +842,7 @@ fn language_layer_bf16_with_policies(
             value: qkv.value_2d(tokens, config.head_dim)?,
         });
     }
-    let attention = mqa_bf16(ctx, policies, &qkv.q, &qkv.k, &qkv.v, tokens, false, None)?
+    let attention = mqa_bf16(ctx, policies, &qkv.q, &qkv.k, &qkv.v, tokens, false, None, None)?
         .reshape(vec![tokens, config.num_heads * config.head_dim])?;
     let projected = gemm_bf16(ctx, policies, &attention, &weights.output)?;
     let (down, residual) =
@@ -858,6 +876,7 @@ fn language_layer_bf16_into_cache(
     key_cache: &Tensor,
     value_cache: &Tensor,
     cache_offset: usize,
+    packed_value: Option<&mut Tensor>,
     mlp_scratch: &mut LanguageMlpScratch,
 ) -> Result<(Tensor, Option<Tensor>)> {
     let tokens = input.shape().dims()[0];
@@ -878,6 +897,7 @@ fn language_layer_bf16_into_cache(
         key_cache,
         value_cache,
         cache_offset,
+        packed_value.map(PackedRopeValue::Prefix),
     )?;
     let Some(next_layer) = next_layer else {
         return Ok((input.clone(), None));
@@ -896,7 +916,7 @@ fn language_layer_bf16_into_cache(
         config.num_kv_heads,
         config.head_dim,
     )?;
-    let attention = mqa_bf16(ctx, policies, &q, &key, &value, tokens, false, None)?
+    let attention = mqa_bf16(ctx, policies, &q, &key, &value, tokens, false, None, None)?
         .reshape(vec![tokens, config.num_heads * config.head_dim])?;
     let projected = gemm_bf16(ctx, policies, &attention, &weights.output)?;
     let (down, residual) = language_mlp_projection_bf16(
@@ -957,6 +977,8 @@ pub fn action_layer_bf16(
         kv_key_count,
         false,
         None,
+        None,
+        true,
         rms_eps,
         rope_theta,
     )
@@ -986,6 +1008,8 @@ fn action_layer_bf16_with_policies(
     kv_key_count: usize,
     allow_padded_cache: bool,
     mut scratch: Option<&mut ActionLayerScratch>,
+    packed_value: Option<&Tensor>,
+    store_dense_value: bool,
     rms_eps: f32,
     rope_theta: f32,
 ) -> Result<Bf16ActionLayerOutput> {
@@ -994,6 +1018,16 @@ fn action_layer_bf16_with_policies(
         None => adaptive_rms_bf16(ctx, input, attention_modulation, rms_eps)?,
     };
     let qkv = gemm_bf16(ctx, policies, &normalized, &weights.qkv)?;
+    #[cfg(feature = "ascend-910b-fusions")]
+    let packed_value = packed_value.filter(|_| {
+        allow_padded_cache
+            && crate::ascend_pi05::backend::ops::padded_small_mqa_rows(
+                &[input.shape().dims()[0], config.num_heads, config.head_dim],
+                kv_key_count,
+                config.num_kv_heads,
+            )
+            .is_some_and(|rows| rows == prefix_k.shape().dims()[0])
+    });
     let q = split_qkv_rope_into_cache_bf16(
         ctx,
         &qkv,
@@ -1006,6 +1040,7 @@ fn action_layer_bf16_with_policies(
         prefix_k,
         prefix_v,
         kv_cache_offset,
+        packed_value.map(|value| PackedRopeValue::Suffix(value, store_dense_value)),
     )?;
     let attention = mqa_bf16(
         ctx,
@@ -1016,6 +1051,7 @@ fn action_layer_bf16_with_policies(
         kv_key_count,
         allow_padded_cache,
         scratch.as_deref_mut().map(|scratch| &mut scratch.scores),
+        packed_value,
     )?
     .reshape(vec![input.shape().dims()[0], config.num_heads * config.head_dim])?;
     let projected = gemm_bf16(ctx, policies, &attention, &weights.output)?;
@@ -1104,6 +1140,7 @@ fn action_layer_bf16_with_policies_dump(
         prefix_k,
         prefix_v,
         kv_cache_offset,
+        None,
     )?;
     // Capture K and V from the prefix cache (post-RoPE for K).
     let seq_len = input.shape().dims()[0];
@@ -1111,7 +1148,7 @@ fn action_layer_bf16_with_policies_dump(
     let head_dim = config.head_dim;
     let k_post_rope = slice_kv_rows_bf16(prefix_k, kv_cache_offset, seq_len, kv_heads, head_dim)?;
     let v = slice_kv_rows_bf16(prefix_v, kv_cache_offset, seq_len, kv_heads, head_dim)?;
-    let attention = mqa_bf16(ctx, policies, &q, prefix_k, prefix_v, kv_key_count, true, None)?
+    let attention = mqa_bf16(ctx, policies, &q, prefix_k, prefix_v, kv_key_count, true, None, None)?
         .reshape(vec![input.shape().dims()[0], config.num_heads * config.head_dim])?;
     let q_post_rope = q.clone();
     let attn_out = attention.clone();
@@ -1327,7 +1364,7 @@ fn vision_layer_bf16_with_policies(
 /// next layer writes them. They are private to this traversal and its graph arena.
 #[cfg(feature = "ascend-910b-fusions")]
 struct VisionQkvScratch {
-    packed: Tensor,
+    packed: Option<Tensor>,
     split: QkvTensors,
 }
 
@@ -1373,17 +1410,36 @@ fn vision_layer_ffn_fused_bf16(
         let shared = match &mut scratch.qkv {
             Some(shared) => shared,
             None => scratch.qkv.insert(VisionQkvScratch {
-                packed: ctx.allocate_output(Shape::new(vec![rows, 3 * width]), DType::BF16)?,
+                packed: None,
                 split: allocate_qkv_bf16(ctx, rows, heads, head_dim)?,
             }),
         };
-        let mut args = GemmArgs::new(normalized, &linear.weight, &mut shared.packed)
-            .with_immutable_weight(WeightVersion::new(1));
-        args.policy = policies.gemm.clone();
-        l3_gemm(ctx, args)?;
-        split_qkv_bias_bf16_into(
-            ctx, &shared.packed, linear.bias.as_ref(), heads, head_dim, &mut shared.split,
-        )?;
+        let version = WeightVersion::new(1);
+        let projected = if let Some(bias) = linear.bias.as_ref().filter(|_| {
+            weights.fc2.channel_scales.is_some()
+        }) {
+            crate::ascend_pi05::backend::ops::try_vision_qkv_cube(
+                ctx, normalized, &linear.weight, bias, version, &policies.gemm,
+                [&mut shared.split.q, &mut shared.split.k, &mut shared.split.v],
+            )?
+        } else {
+            false
+        };
+        if !projected {
+            let packed = match &mut shared.packed {
+                Some(packed) => packed,
+                None => shared.packed.insert(
+                    ctx.allocate_output(Shape::new(vec![rows, 3 * width]), DType::BF16)?,
+                ),
+            };
+            let mut args = GemmArgs::new(normalized, &linear.weight, packed)
+                .with_immutable_weight(version);
+            args.policy = policies.gemm.clone();
+            l3_gemm(ctx, args)?;
+            split_qkv_bias_bf16_into(
+                ctx, packed, linear.bias.as_ref(), heads, head_dim, &mut shared.split,
+            )?;
+        }
         &shared.split
     } else {
         owned = vision_qkv_bf16(ctx, policies, normalized, linear, heads, head_dim)?;
@@ -1508,6 +1564,10 @@ pub(in crate::ascend_pi05::model) mod backbone {
     pub struct Bf16PrefixKvCache {
         pub keys: Vec<Tensor>,
         pub values: Vec<Tensor>,
+        #[cfg(feature = "ascend-910b-fusions")]
+        packed_values: Option<Vec<Tensor>>,
+        #[cfg(feature = "ascend-910b-fusions")]
+        store_dense_value: bool,
         pub tokens: usize,
         /// RoPE position offset for the action expert.
         /// Defaults to `tokens` (total prefix rows) in original mode.
@@ -1661,10 +1721,15 @@ pub(in crate::ascend_pi05::model) mod backbone {
             values: Vec<Tensor>,
             tokens: usize,
             position_offset: Option<usize>,
+            _packed_values: Option<Vec<Tensor>>,
         ) -> Result<Bf16PrefixKvCache> {
             let cache = Bf16PrefixKvCache {
                 keys,
                 values,
+                #[cfg(feature = "ascend-910b-fusions")]
+                packed_values: _packed_values,
+                #[cfg(feature = "ascend-910b-fusions")]
+                store_dense_value: true,
                 tokens,
                 position_offset: position_offset.unwrap_or(tokens),
             };
@@ -1676,6 +1741,22 @@ pub(in crate::ascend_pi05::model) mod backbone {
                         crate::ascend_pi05::backend::ops::init_padded_small_mqa_cache(
                             self.ctx(), key, value,
                         )?;
+                    }
+                    let expert = &self.config.action_expert;
+                    if cache.packed_values.is_none()
+                        && tokens == 951
+                        && expert.num_kv_heads == 1
+                        && self.weights.action_layers.iter().all(|layer| layer.qkv.bias.is_none())
+                    {
+                        cache.packed_values = cache
+                            .values
+                            .iter()
+                            .map(|value| {
+                                crate::ascend_pi05::backend::ops::try_pack_padded_small_mqa_value(
+                                    self.ctx(), value,
+                                )
+                            })
+                            .collect::<Result<Option<Vec<_>>>>()?;
                     }
                 }
                 cache
@@ -1693,6 +1774,7 @@ pub(in crate::ascend_pi05::model) mod backbone {
             attention_normalized: Option<&Tensor>,
             next_layer: Option<&Bf16DeviceLanguageLayer>,
             cache_rows: usize,
+            packed_value: Option<&mut Tensor>,
             mlp_scratch: &mut LanguageMlpScratch,
         ) -> Result<(Bf16LanguageLayerOutput, Option<Tensor>)> {
             let kv_cols = self.config.language.num_kv_heads * self.config.language.head_dim;
@@ -1718,6 +1800,7 @@ pub(in crate::ascend_pi05::model) mod backbone {
                 &key,
                 &value,
                 0,
+                packed_value,
                 mlp_scratch,
             )?;
             Ok((Bf16LanguageLayerOutput { hidden, key, value }, next_normalized))
@@ -1809,6 +1892,8 @@ pub(in crate::ascend_pi05::model) mod backbone {
                         prefix.tokens + self.config.action_horizon,
                         true,
                         None,
+                        None,
+                        true,
                         self.config.rms_norm_eps,
                         self.config.rope_theta,
                     )?;
@@ -2007,6 +2092,25 @@ pub(in crate::ascend_pi05::model) mod backbone {
             #[cfg(feature = "ascend-910b-fusions")]
             let direct_cache = self.prefer_direct_prefix_cache(total, cache_rows);
             #[cfg(feature = "ascend-910b-fusions")]
+            let mut packed_values = if direct_cache
+                && cache_rows == 1024
+                && total == 951
+                && self.config.language.num_heads == 8
+                && self.config.language.num_kv_heads == 1
+                && self.config.language.head_dim == 256
+                && self.config.action_expert.num_kv_heads == 1
+                && self.weights.action_layers.iter().all(|layer| layer.qkv.bias.is_none())
+                && self.weights.language_layers.iter().all(|layer| layer.qkv.bias.is_none())
+            {
+                (0..self.weights.language_layers.len())
+                    .map(|_| crate::ascend_pi05::backend::ops::try_allocate_rope_packed_prefix_value(self.ctx()))
+                    .collect::<Result<Option<Vec<_>>>>()?
+            } else {
+                None
+            };
+            #[cfg(not(feature = "ascend-910b-fusions"))]
+            let packed_values = None;
+            #[cfg(feature = "ascend-910b-fusions")]
             let mut attention_normalized = None;
             // GeGLU and the down projection consume their inputs on this stream
             // before the next layer reuses the buffers.
@@ -2022,6 +2126,7 @@ pub(in crate::ascend_pi05::model) mod backbone {
                         attention_normalized.as_ref(),
                         self.weights.language_layers.get(index + 1),
                         cache_rows,
+                        packed_values.as_mut().map(|values| &mut values[index]),
                         &mut mlp_scratch,
                     )?;
                     hidden = output.hidden;
@@ -2051,7 +2156,7 @@ pub(in crate::ascend_pi05::model) mod backbone {
                 keys.push(l3_reserve_prefix(self.ctx(), &output.key, cache_rows)?);
                 values.push(l3_reserve_prefix(self.ctx(), &output.value, cache_rows)?);
             }
-            self.finish_prefix_cache(keys, values, total, position_offset)
+            self.finish_prefix_cache(keys, values, total, position_offset, packed_values)
         }
 
         fn conditioning(&self, time_embedding: &Tensor) -> Result<Tensor> {
@@ -2174,6 +2279,14 @@ pub(in crate::ascend_pi05::model) mod backbone {
                 } else {
                     &modulation.final_norm
                 };
+                #[cfg(feature = "ascend-910b-fusions")]
+                let packed_value = prefix.packed_values.as_ref().map(|values| &values[index]);
+                #[cfg(not(feature = "ascend-910b-fusions"))]
+                let packed_value = None;
+                #[cfg(feature = "ascend-910b-fusions")]
+                let store_dense_value = prefix.store_dense_value;
+                #[cfg(not(feature = "ascend-910b-fusions"))]
+                let store_dense_value = true;
                 let output = action_layer_bf16_with_policies(
                     self.ctx(),
                     &self.policies,
@@ -2191,6 +2304,8 @@ pub(in crate::ascend_pi05::model) mod backbone {
                     prefix.tokens + self.config.action_horizon,
                     true,
                     Some(&mut scratch),
+                    packed_value,
+                    store_dense_value,
                     self.config.rms_norm_eps,
                     self.config.rope_theta,
                 )?;
@@ -2253,7 +2368,14 @@ pub(in crate::ascend_pi05::model) mod backbone {
             input: &Tensor,
             position_offset: Option<usize>,
         ) -> Result<Self::Prefix> {
-            self.prefix_forward(input, position_offset)
+            let cache = self.prefix_forward(input, position_offset)?;
+            #[cfg(feature = "ascend-910b-fusions")]
+            let cache = Bf16PrefixKvCache {
+                // Full inference owns the cache and consumes the suffix only through PV.
+                store_dense_value: false,
+                ..cache
+            };
+            Ok(cache)
         }
         fn prepare_modulation(&self, embeddings: &[Tensor]) -> Result<Vec<Self::StepModulation>> {
             self.prepare_all_modulation(embeddings)

@@ -157,6 +157,104 @@ fn get_or_compute_cos_sin(
 
 // ── Implementation ────────────────────────────────────────────────────
 
+/// Allocate the NZ value cache for the 951-row prefix RoPE path.
+#[cfg(feature = "910b-fusions")]
+pub fn try_allocate_rope_packed_prefix_value(ctx: &AscendNewContext) -> Result<Option<Tensor>> {
+    #[cfg(apxinf_910b4_rope_vector)]
+    if super::super::fusions::prefer_rope_packed_prefix_value() {
+        return ctx
+            .allocate_output(
+                Shape::new(super::super::attention::SMALL_MQA_PACKED_VALUE_SHAPE.to_vec()),
+                DType::BF16,
+            )
+            .map(Some);
+    }
+    let _ = ctx;
+    Ok(None)
+}
+
+/// Write dense K/V for prefix attention, and write and pad the NZ value cache for action PV.
+#[cfg(feature = "910b-fusions")]
+pub fn rope_with_packed_prefix_value(
+    ctx: &AscendNewContext,
+    args: RopeArgs<'_>,
+    packed_value: &mut Tensor,
+) -> Result<()> {
+    #[cfg(apxinf_910b4_rope_vector)]
+    if super::super::fusions::prefer_packed_small_mqa_value()
+        && args.semantic == RopeSemantic::SplitQkvRope
+        && args.bias.is_none()
+        && args.qkv.shape().dims() == [951, 2560]
+        && args.q_heads == 8
+        && args.kv_heads == 1
+        && args.kv_output_offset == 0
+        && packed_value.shape().dims() == super::super::attention::SMALL_MQA_PACKED_VALUE_SHAPE
+        && packed_value.dtype() == DType::BF16
+        && super::super::fusions::supports_rope(ctx, &args)
+    {
+        super::super::gemm::validate_bindings(ctx, &[args.qkv], &[args.q, args.k, args.v, packed_value])?;
+        let (cos, sin) = get_or_compute_cos_sin(
+            ctx, 951, args.head_dim, args.theta, args.position_offset, args.q_heads,
+        )?;
+        return super::super::fusions::enqueue_rope_with_packed_prefix_value(
+            ctx, &args, packed_value, cos, sin,
+        );
+    }
+    let _ = (ctx, args, packed_value);
+    Err(Error::Other("invalid padded MQA prefix RoPE bindings".into()))
+}
+
+/// Write the action suffix to both the ND and the padded NZ value caches.
+#[cfg(feature = "910b-fusions")]
+pub fn rope_with_packed_action_value(
+    ctx: &AscendNewContext,
+    args: RopeArgs<'_>,
+    packed_value: &Tensor,
+) -> Result<()> {
+    rope_with_action_value_layout(ctx, args, packed_value, true)
+}
+
+/// Write the action value suffix only to the NZ cache consumed by padded MQA.
+#[cfg(feature = "910b-fusions")]
+pub fn rope_with_nz_action_value(
+    ctx: &AscendNewContext,
+    args: RopeArgs<'_>,
+    packed_value: &Tensor,
+) -> Result<()> {
+    rope_with_action_value_layout(ctx, args, packed_value, false)
+}
+
+#[cfg(feature = "910b-fusions")]
+fn rope_with_action_value_layout(
+    ctx: &AscendNewContext,
+    args: RopeArgs<'_>,
+    packed_value: &Tensor,
+    store_dense_value: bool,
+) -> Result<()> {
+    #[cfg(apxinf_910b4_rope_vector)]
+    if super::super::fusions::prefer_packed_small_mqa_value()
+        && args.semantic == RopeSemantic::SplitQkvRope
+        && args.bias.is_none()
+        && args.qkv.shape().dims() == [50, 2560]
+        && args.q_heads == 8
+        && args.kv_heads == 1
+        && args.kv_output_offset == 951
+        && packed_value.shape().dims() == super::super::attention::SMALL_MQA_PACKED_VALUE_SHAPE
+        && packed_value.dtype() == DType::BF16
+        && super::super::fusions::supports_rope(ctx, &args)
+    {
+        super::super::gemm::validate_bindings(ctx, &[args.qkv], &[args.q, args.k, args.v, packed_value])?;
+        let (cos, sin) = get_or_compute_cos_sin(
+            ctx, 50, args.head_dim, args.theta, args.position_offset, args.q_heads,
+        )?;
+        return super::super::fusions::enqueue_rope_with_packed_action_value(
+            ctx, &args, packed_value, cos, sin, store_dense_value,
+        );
+    }
+    let _ = (ctx, args, packed_value, store_dense_value);
+    Err(Error::Other("invalid padded MQA action RoPE bindings".into()))
+}
+
 /// RoPE: split QKV, apply rotary embedding, optionally write K/V to cache.
 ///
 /// QKV layout: [seq_len, (q_heads + 2*kv_heads) * head_dim]  (2D contiguous)

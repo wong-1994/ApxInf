@@ -48,11 +48,14 @@ provider. A missing provider is reported explicitly.
 | `ascend-950-fusions` | 950 native fusions and ACLNN | Ascend 950 |
 
 The packed 910B BF16 and selective INT8 implementations come from independently
-measured source revisions `87a930c` and `984eb455`, respectively. Build them
+measured source revisions `87a930c` (round 65) and `0e6b82c` (round 100), respectively. Build them
 separately. The BF16 implementation retains load-time packed weights and
 precomputed modulation. The selective INT8 implementation preserves BF16
 residuals and action inference, with INT8 weights and dynamic activation
-quantization on the original projection set.
+quantization on the original projection set. Round 100 fuses paired language
+gate/up with compact BF16 GeGLU writeback, uses direct Cube projections in the
+vision stack, and packs the action attention value cache for PV. Both fast paths
+were selected on the Ascend 910B4-1 three-view workload.
 
 On the target host, load the CANN environment and build
 `cargo build --release -p apxinf-model --features <feature> --example pi05_ascend_bench`.

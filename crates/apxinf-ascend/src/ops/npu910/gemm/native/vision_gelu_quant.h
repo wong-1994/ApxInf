@@ -42,7 +42,9 @@ __aicore__ inline void RunGeluDynamicQuant(GM_ADDR input, GM_ADDR codes, GM_ADDR
     pipe.InitBuffer(inputQueue, 1, tileElements * sizeof(bfloat16_t));
     pipe.InitBuffer(codeQueue, 1, tileElements * sizeof(int8_t));
     pipe.InitBuffer(scaleQueue, 1, 3 * 32);
-    pipe.InitBuffer(fBuffer, tileElements * sizeof(float));
+    // Shift the padded path's vector scratch to reduce UB bank conflicts.
+    constexpr uint32_t scratchPadding = Cols == PaddedCols ? 256 : 0;
+    pipe.InitBuffer(fBuffer, tileElements * sizeof(float) + scratchPadding);
     pipe.InitBuffer(gBuffer, tileElements * sizeof(float));
     pipe.InitBuffer(partialBuffer, ((Cols + 63) / 64) * 32);
     pipe.InitBuffer(reduceBuffer, (8 + 3) * 32);
@@ -98,7 +100,20 @@ __aicore__ inline void RunGeluDynamicQuant(GM_ADDR input, GM_ADDR codes, GM_ADDR
 
         Abs(g, f, tileElements);
         for (uint32_t i = 0; i < TileRows; ++i) {
-            ReduceMax(broadcast[i * 8], g[i * Cols], partials, Cols, false);
+            if constexpr (Cols == PaddedCols) {
+                constexpr uint32_t lanes = 64;
+                constexpr uint32_t repeats = Cols / lanes;
+                constexpr uint32_t tail = repeats - lanes;
+                static_assert(Cols % lanes == 0 && repeats > lanes && repeats < 2 * lanes);
+                WholeReduceMax(partials, g[i * Cols], lanes, repeats, 1, 1, 8,
+                               ReduceOrder::ORDER_ONLY_VALUE);
+                // Fold the final four group maxima into the first 64 lanes.
+                Max(partials, partials, partials[lanes], tail);
+                WholeReduceMax(broadcast[i * 8], partials, lanes, 1, 1, 1, 8,
+                               ReduceOrder::ORDER_ONLY_VALUE);
+            } else {
+                ReduceMax(broadcast[i * 8], g[i * Cols], partials, Cols, false);
+            }
         }
         Gather(maxima, broadcast, rowOffsets, 0, TileRows);
         Muls(scaleTiles[(row - first) / TileRows * 8], maxima, 1.0f / 127.0f, TileRows);
