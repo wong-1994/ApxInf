@@ -5,13 +5,11 @@ edition = "2021"
 license = "Apache-2.0"
 
 [features]
-910b-fusions = ["apxinf-ascend-ops/910b-fusions"]
-950-fusions = ["apxinf-ascend-ops/950-fusions"]
-action-qkv-rope-910b = ["apxinf-ascend-ops/action-qkv-rope-910b"]
+910b-fusions = []
+950-fusions = []
+action-qkv-rope-910b = []
 
 [dependencies]
-apxinf-ascend-ops = { path = "../apxinf-ascend-ops" }
-apxinf-ascend-runtime = { path = "../apxinf-ascend-runtime" }
 apxinf-core = { path = "../apxinf-core" }
 apxinf-cpu = { path = "../apxinf-cpu" }
 half = { version = "2", features = ["bytemuck"] }

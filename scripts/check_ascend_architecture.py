@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check Ascend crate, chip and operator directory ownership."""
+"""Check Ascend module, chip and operator directory ownership."""
 from pathlib import Path
 import re
 import sys
@@ -7,7 +7,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 CRATES = ROOT / "crates"
-OPS = CRATES / "apxinf-ascend-ops"
+ASCEND = CRATES / "apxinf-ascend"
 CHIPS = {"910", "950"}
 # Existing composed operators call these explicit, same-chip interfaces.
 COMPOSITION = {
@@ -20,29 +20,45 @@ COMPOSITION = {
 }
 
 
+def rust_source(path):
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(), flags=re.S)
+
+
 def check():
     failures = []
-    for crate, allowed in {
-        "apxinf-ascend-runtime": {"apxinf-core", "apxinf-cpu"},
-        "apxinf-ascend-ops": {"apxinf-core", "apxinf-ascend-runtime"},
-        "apxinf-ascend": {
-            "apxinf-core", "apxinf-cpu", "apxinf-ascend-ops", "apxinf-ascend-runtime",
-        },
-    }.items():
-        manifest = CRATES / crate / "Cargo.toml"
-        data = tomllib.loads(manifest.read_text())
-        categories = ("dependencies", "build-dependencies", "dev-dependencies")
-        for table in (data, *data.get("target", {}).values()):
-            for category in categories:
-                for key, value in table.get(category, {}).items():
-                    spec = value if isinstance(value, dict) else {}
-                    name = spec.get("package", key)
-                    path = spec.get("path")
-                    if (name.startswith("apxinf-") or path) and name not in allowed:
-                        failures.append(f"{manifest.relative_to(ROOT)}: forbidden dependency {name}")
+    for split_crate in ("apxinf-ascend-ops", "apxinf-ascend-runtime"):
+        if (CRATES / split_crate).is_dir():
+            failures.append(f"{split_crate}: use modules inside apxinf-ascend")
 
-    rust_ops = OPS / "src" / "ops"
-    native = OPS / "native"
+    manifest = ASCEND / "Cargo.toml"
+    data = tomllib.loads(manifest.read_text())
+    categories = ("dependencies", "build-dependencies", "dev-dependencies")
+    for table in (data, *data.get("target", {}).values()):
+        for category in categories:
+            for key, value in table.get(category, {}).items():
+                spec = value if isinstance(value, dict) else {}
+                name = spec.get("package", key)
+                if (name.startswith("apxinf-") or spec.get("path")) and name not in {
+                    "apxinf-core", "apxinf-cpu",
+                }:
+                    failures.append(f"{manifest.relative_to(ROOT)}: forbidden dependency {name}")
+
+    runtime = ASCEND / "src" / "runtime"
+    rust_ops = ASCEND / "src" / "ops"
+    native = ASCEND / "native"
+    for module, allowed in ((runtime, {"runtime"}), (rust_ops, {"ops", "runtime"})):
+        for path in module.rglob("*.rs"):
+            code = rust_source(path)
+            root_imports = re.findall(r"\bcrate\s*::\s*(\w+|\{)", code)
+            if set(root_imports) - allowed or re.search(r"\bapxinf_ascend\s*::", code):
+                failures.append(f"{path.relative_to(ROOT)}: {module.name} may use only {sorted(allowed)}")
+            depth = len(path.relative_to(module).parts) - (path.name == "mod.rs")
+            if any(len(re.findall(r"\bsuper\b", chain)) > depth
+                   for chain in re.findall(r"(?:\bsuper\s*::\s*)+", code)):
+                failures.append(f"{path.relative_to(ROOT)}: relative path escapes {module.name}; use an explicit path")
+            if re.search(r"#\s*\[\s*path\b|\binclude!\s*\(", code):
+                failures.append(f"{path.relative_to(ROOT)}: source must stay in {module.name}")
+
     for directory, expected in (
         (rust_ops, {"npu910", "npu950"}),
         (native, CHIPS),
@@ -59,7 +75,7 @@ def check():
         categories = {p.name for p in provider.iterdir() if p.is_dir()}
         for path in provider.rglob("*.rs"):
             rel = path.relative_to(provider)
-            code = re.sub(r"/\*.*?\*/|//[^\n]*", "", path.read_text(), flags=re.S)
+            code = rust_source(path)
             if re.search(rf"\bnpu{other}\b|#\s*\[\s*path\b|\binclude!\s*\(", code):
                 failures.append(f"{path.relative_to(ROOT)}: provider source escapes its chip")
             if len(rel.parts) == 1:

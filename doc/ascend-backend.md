@@ -1,33 +1,42 @@
 # Ascend backend and operators
 
-The three Ascend crates follow a one-way dependency chain.
+`apxinf-ascend` owns the Ascend backend. Its model-facing interface is
+`apxinf_ascend::l3`. Internal dependencies are one-way:
 
-| Crate | Owns |
+```text
+model → l3 → ops → runtime
+          └──────→ runtime
+```
+
+| Module | Owns |
 | --- | --- |
-| `apxinf-ascend-runtime` | CANN linkage, ACL context and streams, device storage, transfers, workspace, and RI capture |
-| `apxinf-ascend-ops` | Model-neutral tensor operators, argument contracts, and ACLNN execution |
-| `apxinf-ascend` | Model-facing re-exports and the existing portable `Backend` adapter |
+| `src/runtime/` | CANN linkage interfaces, ACL context and streams, storage, transfers, workspaces and RI capture |
+| `src/ops/` | Model-neutral tensor operations, argument validation and provider calls |
+| `src/l3/` | Public operator and execution interfaces |
 
-Model code consumes `apxinf_ascend::l3`. Only the runtime and operator
-implementations use ACLNN descriptors. The existing portable adapter retains
-its low-level compatibility path. A new model can use the same typed operators
-without modifying another model or inheriting its weight, shape, or graph policy.
+Runtime code can only refer to its own modules within this crate. Operators
+can use their own modules and runtime. Relative paths stay inside their
+module tree. The portable `AscendBackend` adapter retains its existing
+compatibility path.
 
 ## Operator ownership
 
-The public model interface is `apxinf_ascend::l3`. Cargo features select one
-native provider at build time. The loader checks the live SoC before loading a
-checkpoint for a native build.
+Cargo features select the provider at build time. The selected native build
+checks the live SoC. Model composition uses the common L3 semantics where
+supported, with shape and numerical requirements expressed in the arguments.
+Chip-specific packing, fusion, alignment and kernel selection stay in the
+provider. A missing provider is reported explicitly.
 
-- Rust implementations live in `apxinf-ascend-ops/src/ops/npu910/<category>/`
-  and `apxinf-ascend-ops/src/ops/npu950/<category>/`.
-- Ascend C sources and their implementation headers live in
-  `apxinf-ascend-ops/native/910/<category>/` and
-  `apxinf-ascend-ops/native/950/<category>/`. Native includes stay local to
-  the category. Existing fusions compose declared same-chip Rust interfaces.
-- Run `python3 scripts/check_ascend_architecture.py` to check crate dependency
-  direction, provider isolation, native source placement and model access.
-  The Ascend architecture workflow runs this check on changes to these paths.
+- Rust provider code lives in `src/ops/npu910/<category>/` and
+  `src/ops/npu950/<category>/`.
+- `native/910/<category>/` and `native/950/<category>/` contain compiled
+  Ascend C/C++ sources and their headers. The crate's `build.rs` invokes
+  CMake for the selected provider and links CANN. Rust `native.rs` files
+  in operator categories contain or resolve FFI declarations for that category.
+  An ACLNN-only operator can use CANN without adding a native source file.
+- Native includes stay local to the category. Composed Rust operators use
+  declared same-chip dependencies. `scripts/check_ascend_architecture.py` checks
+  these rules, the internal module dependency direction and model access.
 
 ## PI0.5 builds
 

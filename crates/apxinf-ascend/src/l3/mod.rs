@@ -1,9 +1,11 @@
 //! Model-facing Ascend operator and execution interfaces.
 
-pub use apxinf_ascend_ops::ops;
-pub use apxinf_ascend_runtime::l3::*;
+pub mod ops {
+    pub use crate::ops::*;
+}
+pub use crate::runtime::execution::*;
 
-pub use apxinf_ascend_runtime::{
+pub use crate::runtime::{
     print_diagnostics, print_h2d_diagnostics, reset_diagnostics, reset_h2d_diagnostics,
 };
 

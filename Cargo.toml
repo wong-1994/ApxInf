@@ -2,8 +2,6 @@
 members = [
     "crates/apxinf-audio-serving",
     "crates/apxinf-ascend",
-    "crates/apxinf-ascend-ops",
-    "crates/apxinf-ascend-runtime",
     "crates/apxinf-core",
     "crates/apxinf-cpu",
     "crates/apxinf-cuda-new",

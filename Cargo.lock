@@ -97,28 +97,6 @@ dependencies = [
 name = "apxinf-ascend"
 version = "0.1.0"
 dependencies = [
- "apxinf-ascend-ops",
- "apxinf-ascend-runtime",
- "apxinf-core",
- "apxinf-cpu",
- "bytemuck",
- "half",
-]
-
-[[package]]
-name = "apxinf-ascend-ops"
-version = "0.1.0"
-dependencies = [
- "apxinf-ascend-runtime",
- "apxinf-core",
- "bytemuck",
- "half",
-]
-
-[[package]]
-name = "apxinf-ascend-runtime"
-version = "0.1.0"
-dependencies = [
  "apxinf-core",
  "apxinf-cpu",
  "bytemuck",
