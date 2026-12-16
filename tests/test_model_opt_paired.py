@@ -6,14 +6,41 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 from model_opt_paired import assess
 from model_opt_loop import attempt, schema
+import model_opt_pi05_950 as pi05_950
 
 
 class PairedWorkflowTest(unittest.TestCase):
+    def test_950_verifier_checks_workload_and_preserves_numerical_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("inputs", "compiled", "output"):
+                (root / name).mkdir()
+            inputs, compiled, output = (root / name for name in ("inputs", "compiled", "output"))
+            for name in ("images_u8.bin", "noise_bf16_u16le.bin", "reference-actions.f32"):
+                (inputs / name).touch()
+            (inputs / "tokens.u32le").write_bytes(bytes(8))
+            (compiled / pi05_950.LIBRARY).touch()
+            result = {"model_variant": "bf16", "device": "Ascend NPU:1", "execution": "graph",
+                      "image_input": "patches", "token_count": 2, "iterations": 100, "warmup": 10,
+                      "validation": {"correct": False}, "latency_ms": {"p50": 31.6}}
+            argv = ["verify", "--checkpoint", str(root / "checkpoint"), "--inputs", str(inputs),
+                    "--device", "1", "--max-rel-l2", "0.05", "--max-abs-error", "0.05",
+                    str(compiled), str(output)]
+            with patch.object(sys, "argv", ["model_opt_pi05_950.py", *argv]), patch.object(
+                pi05_950.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(result))
+            ) as run:
+                pi05_950.main()
+            self.assertEqual(json.loads((output / "benchmark-verified.json").read_text()), result)
+            command = run.call_args.args[0]
+            self.assertEqual(command[command.index("--token-count") + 1], "2")
+            self.assertEqual(run.call_args.kwargs["env"]["LD_LIBRARY_PATH"].split(os.pathsep)[0], str(compiled.resolve()))
+
     def test_round_uses_selected_harness_and_normalizes_result(self):
         with tempfile.TemporaryDirectory() as tmp:
             workspace = Path(tmp)
@@ -39,10 +66,12 @@ elif harness == "claude":
 else:
     assert flags[:2] == ["--profile", "headless"]
     assert "Return exactly one JSON object with this schema" in prompt
-    print(json.dumps(dict(type="text", text=json.dumps(result))))
+    print(json.dumps(dict(type="text", text="Intermediate output to ignore")))
     event = dict(type="status", phase="step_end")
 event["usage"] = {"input_tokens": 7}
 print(json.dumps(event))
+if harness == "dsh":
+    print(json.dumps(dict(type="final", reason={"kind": "completed"}, text=json.dumps(result))))
 """)
             for harness in ("codex", "claude", "dsh"):
                 with self.subTest(harness=harness):

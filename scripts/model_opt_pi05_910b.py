@@ -13,10 +13,12 @@ BINARY = "pi05_ascend_bench"
 LIBRARY = "libapxinf_910b_fusions.so"
 
 
-def build(workspace, output):
+def build(workspace, output, feature="ascend-910b-fusions", library_name=LIBRARY, soc="Ascend910B4"):
     argv = ["cargo", "build", "--locked", "--release", "-p", "apxinf-model",
-            "--features", "ascend-910b-fusions", "--example", BINARY, "--message-format=json"]
-    env = dict(os.environ, APXINF_ASCEND_SOC="Ascend910B4")
+            "--features", feature, "--example", BINARY, "--message-format=json"]
+    env = dict(os.environ)
+    if soc is not None:
+        env["APXINF_ASCEND_SOC"] = soc
     env.setdefault("CARGO_TARGET_DIR", str(workspace / "target"))
     build = subprocess.run(argv, cwd=workspace, env=env, text=True, stdout=subprocess.PIPE, check=True)
     (output.parent / f"{output.name}-cargo.jsonl").write_text(build.stdout)
@@ -26,13 +28,13 @@ def build(workspace, output):
         if event["reason"] == "compiler-artifact" and event["target"]["name"] == BINARY:
             executable = event["executable"]
         if event["reason"] == "build-script-executed":
-            candidate = Path(event["out_dir"]) / "fusions" / "lib" / LIBRARY
+            candidate = Path(event["out_dir"]) / "fusions" / "lib" / library_name
             if candidate.is_file():
                 library = candidate
     if executable is None or library is None:
         raise RuntimeError("Cargo did not identify the benchmark and its fusion library")
     shutil.copy2(executable, output / BINARY)
-    shutil.copy2(library, output / LIBRARY)
+    shutil.copy2(library, output / library_name)
 
 
 def verify(inputs, compiled, output):

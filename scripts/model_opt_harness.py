@@ -79,13 +79,22 @@ def read_result(name, path, result):
 
     # DSH publishes final assistant text as one or more blocks after the last tool result.
     blocks = []
+    final = None
     for event in events(path):
-        if event.get("type") == "text":
+        if event.get("type") == "final":
+            final = event
+        elif event.get("type") == "text":
             blocks.append(event.get("text", ""))
         elif event.get("type") == "tool_result" or (
                 event.get("type") == "status" and event.get("phase") == "step_start"):
             blocks.clear()
-    response = "\n".join(blocks).strip()
+    if final is not None:
+        reason = final.get("reason") or {}
+        if reason.get("kind") != "completed" or not isinstance(final.get("text"), str):
+            raise ValueError("DSH did not report a completed final result")
+        response = final["text"].strip()
+    else:
+        response = "\n".join(blocks).strip()
     fence = re.search(r"(?:^|\n)```(?:json)?[ \t]*\n(.*?)\n```$", response, re.DOTALL)
     if fence:
         response = fence.group(1)

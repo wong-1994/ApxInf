@@ -87,7 +87,7 @@ Keep the workload, fixture files and build environment fixed across resumes.
 Use an agent sandbox or launcher appropriate to your environment. The agent
 needs access to that checkout and its round directory for evidence. With
 `agent_prefix`, the controller prepends the configured launcher and arguments
-to the existing Codex invocation. Preserve the workspace and round paths
+to the selected harness invocation. Preserve the workspace and round paths
 inside the launcher so the prompt, schema and result paths resolve. An optional
 `executable` overrides the harness command name.
 Keep credentials in the environment. The controller records the JSON
@@ -123,6 +123,42 @@ an archived build directory and a fresh result directory. It writes
 `latency_ms.p50`. The 910B verifier enforces graph mode, the fixed workload,
 cosine ≥ 0.999, relative L2 ≤ 0.05 and maximum absolute error ≤ 0.05.
 Configure all jobs using the device to acquire the same lock file.
+
+### PI0.5 BF16 on Ascend 950 with DSH
+
+On the 950 host, prepare a clean detached checkout that DSH can edit and
+commit in. A dedicated clone keeps Git metadata inside the checkout. When
+using a linked worktree, configure the DSH sandbox to allow the Git metadata
+it needs. Configure DSH headless authentication on that host and check that
+`dsh --profile headless --help` lists JSON output and directory grants.
+For the standard DeepSeek route, headless reads `DEEPSEEK_API_KEY` from its
+launch environment or DSH dotenv configuration. See the
+[DSH headless guide](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/bundle/headless/README.md#credentials).
+
+Load the board's CANN toolchain environment before starting the controller.
+Set `APXINF_ASCEND_SOC` to the CANN build target for the installed 950 device
+when it differs from the default `Ascend950PR_9589`. Give each checkout
+its own Cargo target directory if using an explicit `CARGO_TARGET_DIR`.
+The fixture directory must contain `images_u8.bin`, `tokens.u32le` (raw u32
+token IDs), `noise_bf16_u16le.bin` and an independent `reference-actions.f32`
+for the selected BF16 checkpoint and workload. Use the workload's accepted
+error bounds in place of the example values below.
+
+```json
+{
+  "objective": "Reduce PI0.5 BF16 host-patch to host-action graph p50 on Ascend 950.",
+  "harness": "dsh",
+  "build": ["python3", "/control/ApxInf/scripts/model_opt_pi05_950.py", "build"],
+  "verify": ["python3", "/control/ApxInf/scripts/model_opt_pi05_950.py", "verify",
+             "--checkpoint", "/weights/pi05-bf16", "--inputs", "/fixtures/pi05-950",
+             "--max-rel-l2", "0.05", "--max-abs-error", "0.05"],
+  "device_lock": "/path/to/shared/device-build.lock"
+}
+```
+
+Start with the `model_opt.py start` command above, using this request and the
+950 checkout. Before committing to a long run, confirm that DSH can complete
+a headless task and that the 950 baseline builds and passes the verifier.
 
 ### Add a workload verifier
 
