@@ -1,6 +1,33 @@
 # End-to-end model optimization experiment
 
-A Ralph loop starts one fresh Codex session at a time in the same checkout.
+## Start from chat
+
+Use the `model-opt-loop` skill to prepare and manage the experiment. On the
+execution host, prepare a dedicated detached checkout and confirm the baseline,
+fixed inputs, correctness reference, build, verifier and device lock. Save the
+request under `devlocal/<experiment>/` in that checkout. Use the paired JSON
+fields below and add `objective`, optional `context`, and `harness` set to
+`codex`, `claude`, or `dsh`. The chat agent selects its own harness unless
+the user requests another. Each CLI uses its own noninteractive authentication.
+DSH requires a working headless profile.
+
+```sh
+python3 scripts/model_opt.py start pi05-int8 --workspace /work/pi05-int8 \
+  --config /work/pi05-int8/devlocal/pi05-int8/request.json --stop-after-round 100
+python3 scripts/model_opt.py status pi05-int8 --workspace /work/pi05-int8
+python3 scripts/model_opt.py answer pi05-int8 'The fixture is ready.' --workspace /work/pi05-int8
+python3 scripts/model_opt.py stop pi05-int8 --workspace /work/pi05-int8
+```
+
+The controller runs in the background. `status` reports the retained version
+and paths to the current round's events and runner log. `answer` appends a note
+and resumes a blocked experiment. `stop` finishes the active round and prevents
+the next one from starting. Start the same experiment again to resume it.
+`list --workspace /work/pi05-int8` shows the jobs under that checkout.
+
+## Foreground entry point
+
+A Ralph loop starts one fresh agent session at a time in the same checkout.
 Each session optimizes the requested workload and reports one candidate version.
 The agent chooses the approach using the [model-optimize skill](../skills/model-optimize/SKILL.md)
 and the project skills that apply to the evidence. The loop handles repetition,
@@ -61,7 +88,8 @@ Use an agent sandbox or launcher appropriate to your environment. The agent
 needs access to that checkout and its round directory for evidence. With
 `agent_prefix`, the controller prepends the configured launcher and arguments
 to the existing Codex invocation. Preserve the workspace and round paths
-inside the launcher so the prompt, schema and result paths resolve.
+inside the launcher so the prompt, schema and result paths resolve. An optional
+`executable` overrides the harness command name.
 Keep credentials in the environment. The controller records the JSON
 configuration in the evidence directory.
 
@@ -95,6 +123,24 @@ an archived build directory and a fresh result directory. It writes
 `latency_ms.p50`. The 910B verifier enforces graph mode, the fixed workload,
 cosine ≥ 0.999, relative L2 ≤ 0.05 and maximum absolute error ≤ 0.05.
 Configure all jobs using the device to acquire the same lock file.
+
+### Add a workload verifier
+
+Reuse the model's existing benchmark and correctness test when available.
+Pin the checkpoint, representative inputs, precision, timed boundary, warmups,
+sample count, reference and thresholds in the workload. Derive thresholds from
+the model's reference test or an accepted workload and record their source.
+
+Have the verifier run the archived binary with the supplied fixed inputs and
+write `benchmark-verified.json` in the result directory. Write a JSON boolean
+at `validation.correct` and a finite positive p50 in milliseconds at
+`latency_ms.p50`. Return `correct: false` for an incorrect output so the
+controller can reject it. Exit nonzero when the measurement could not run.
+Before launching optimization, run the verifier with a known-good baseline
+and check that an incorrect output is rejected. The PI0.5 adapter above is a
+worked example of build, benchmark invocation and independent output checking.
+
+### Resume and stop
 
 The controller archives the initial build and each assessed candidate with
 their commit IDs and artifact checksums. It keeps round commits under

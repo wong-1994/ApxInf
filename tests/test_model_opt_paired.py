@@ -4,14 +4,58 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 from model_opt_paired import assess
+from model_opt_loop import attempt, schema
 
 
 class PairedWorkflowTest(unittest.TestCase):
+    def test_round_uses_selected_harness_and_normalizes_result(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            workspace = Path(tmp)
+            run = workspace / "run"
+            run.mkdir()
+            (run / "schema.json").write_text(json.dumps(schema()))
+            launcher = workspace / "launcher.py"
+            launcher.write_text("""import json
+from pathlib import Path
+import sys
+
+harness, *flags = sys.argv[1:]
+prompt = sys.stdin.read()
+result = dict(decision="continue", version=None, baseline_version=None, metric_and_unit=None,
+              baseline=None, candidate=None, correctness="unmeasured", evidence="", handoff="next")
+if harness == "codex":
+    assert flags[0] == "exec" and "--output-schema" in flags
+    Path(flags[flags.index("-o") + 1]).write_text(json.dumps(result))
+    event = dict(type="turn.completed")
+elif harness == "claude":
+    assert "--print" in flags and "--json-schema" in flags
+    event = dict(type="result", subtype="success", structured_output=result)
+else:
+    assert flags[:2] == ["--profile", "headless"]
+    assert "Return exactly one JSON object with this schema" in prompt
+    print(json.dumps(dict(type="text", text=json.dumps(result))))
+    event = dict(type="status", phase="step_end")
+event["usage"] = {"input_tokens": 7}
+print(json.dumps(event))
+""")
+            for harness in ("codex", "claude", "dsh"):
+                with self.subTest(harness=harness):
+                    target = run / harness
+                    status = attempt(workspace, run, "verify launch", target, settings={
+                        "harness": harness, "agent_prefix": [sys.executable, str(launcher)]
+                    })
+                    self.assertEqual(status, "continue")
+                    record = json.loads((target / "record.json").read_text())
+                    self.assertEqual(record["harness"], harness)
+                    self.assertEqual(record["result"]["handoff"], "next")
+                    self.assertEqual(record["usage"], {"input_tokens": 7})
+
     def test_round_100_decision(self):
         measurements = iter([39.592546, 37.538386, 37.637624, 40.119791])
         order = []
@@ -63,6 +107,20 @@ out = Path(sys.argv[sys.argv.index("-o") + 1])
 number = int(out.parent.name.split("-")[-1])
 current = float(Path("score").read_text())
 assert current == 40
+prompt = sys.stdin.read()
+experiment = out.parents[2].name
+if experiment == "blocked-test" and number == 1:
+    out.write_text(json.dumps(dict(decision="blocked", version=None, baseline_version=None,
+        metric_and_unit=None, baseline=None, candidate=None, correctness="unmeasured",
+        evidence="waiting", handoff="provide fixture")))
+    raise SystemExit(0)
+if experiment == "blocked-test":
+    assert "fixture ready" in prompt
+if experiment == "stop-test":
+    import time
+    (out.parent / "agent-ready").touch()
+    while not (out.parents[2] / "stop").exists():
+        time.sleep(.02)
 score = 45 if number == 1 else 38
 Path("score").write_text(str(score))
 subprocess.run(["git", "commit", "-am", "candidate"], check=True)
@@ -79,7 +137,7 @@ import json
 import sys
 
 compiled, output = map(Path, sys.argv[1:])
-if "round-0002" in str(output) and output.name == "candidate-1":
+if "paired-test" in output.parts and "round-0002" in str(output) and output.name == "candidate-1":
     marker = output.parents[1] / "verifier-interrupted"
     if not marker.exists():
         marker.touch()
@@ -119,6 +177,55 @@ score = float((compiled / "score").read_text())
             self.assertEqual((candidate_dir / "compiled/build.json").stat().st_mtime_ns, archived)
             self.assertEqual(git("rev-parse", "HEAD"), state["best_commit"])
             self.assertEqual(git("status", "--porcelain"), "")
+
+            manager = [sys.executable, str(SCRIPTS / "model_opt.py")]
+            request = json.loads(config.read_text())
+            request["objective"] = "keep the retained baseline"
+            request["harness"] = "codex"
+            config.write_text(json.dumps(request))
+            git("checkout", "--detach", baseline)
+
+            def manage(action, *args, experiment="chat-test"):
+                order = [action, "--workspace", str(workspace)]
+                if action != "list":
+                    order.append(experiment)
+                output = subprocess.check_output([*manager, *order, *args], env=env, text=True)
+                return json.loads(output)
+
+            def wait_for_job(experiment):
+                deadline = time.monotonic() + 10
+                while (status := manage("status", experiment=experiment))["state"] in {"running", "stopping"}:
+                    self.assertLess(time.monotonic(), deadline, status)
+                    time.sleep(.03)
+                return status
+
+            self.assertEqual(manage("start", "--config", str(config), "--rounds", "1")["harness"], "codex")
+            status = wait_for_job("chat-test")
+            self.assertEqual(status["state"], "invocation_round_limit", status)
+            self.assertEqual(status["completed_rounds"], 1)
+            self.assertEqual(status["best_commit"], baseline)
+            self.assertEqual(manage("list")[0]["experiment"], "chat-test")
+
+            manage("start", "--config", str(config), "--rounds", "2", experiment="stop-test")
+            ready = workspace / "devlocal/stop-test/ralph/round-0001/agent-ready"
+            deadline = time.monotonic() + 10
+            while not ready.exists():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(.02)
+            manage("stop", experiment="stop-test")
+            status = wait_for_job("stop-test")
+            self.assertEqual(status["state"], "stopped", status)
+            self.assertEqual(status["completed_rounds"], 1)
+            self.assertEqual(status["best_commit"], baseline)
+
+            manage("start", "--config", str(config), "--rounds", "1", experiment="blocked-test")
+            status = wait_for_job("blocked-test")
+            self.assertEqual(status["state"], "blocked", status)
+            manage("answer", "fixture ready", experiment="blocked-test")
+            status = wait_for_job("blocked-test")
+            self.assertEqual(status["state"], "invocation_round_limit", status)
+            self.assertEqual(status["completed_rounds"], 1)
+            self.assertEqual(status["best_round"], 2)
 
 
 if __name__ == "__main__":

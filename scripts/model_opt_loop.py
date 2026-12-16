@@ -1,4 +1,4 @@
-"""Run serial Codex optimization attempts and record each version's measured cost."""
+"""Run serial optimization attempts and record each version's measured cost."""
 
 import argparse
 import fcntl
@@ -9,6 +9,8 @@ import signal
 import subprocess
 import time
 from pathlib import Path
+
+import model_opt_harness as harnesses
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -35,21 +37,6 @@ def schema():
             "additionalProperties": False}
 
 
-def read_usage(path):
-    totals = {}
-    with path.open() as events:
-        for line in events:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if event.get("type") == "turn.completed":
-                for key, value in (event.get("usage") or {}).items():
-                    if type(value) is int:
-                        totals[key] = totals.get(key, 0) + value
-    return totals or None
-
-
 def run_command(argv, *, input=None, timeout=None, **kwargs):
     with subprocess.Popen(argv, start_new_session=True, **kwargs) as process:
         try:
@@ -65,7 +52,10 @@ def run_command(argv, *, input=None, timeout=None, **kwargs):
             raise subprocess.CalledProcessError(process.returncode, argv)
 
 
-def attempt(workspace, run, task, directory, *, instructions="", timeout=None, agent_prefix=()):
+def attempt(workspace, run, task, directory, *, instructions="", timeout=None, settings=None):
+    settings = settings or {}
+    harness = settings.get("harness", "codex")
+    prefix = settings.get("agent_prefix", [])
     directory.mkdir()
     prompt = (
         f"{(ROOT / 'skills/model-optimize/SKILL.md').read_text()}\n"
@@ -77,25 +67,36 @@ def attempt(workspace, run, task, directory, *, instructions="", timeout=None, a
         "In handoff identify the best verified version, stop reason or next lead."
         f"\n{instructions}"
     )
+    (directory / "prompt.txt").write_text(prompt)
     result = directory / "result.json"
     events = directory / "events.jsonl"
     started = time.monotonic()
-    record = {"status": "interrupted", "result": None}
+    record = {"status": "interrupted", "result": None, "harness": harness}
     try:
+        argv = harnesses.command(harness, harnesses.executable(harness, settings), run, result)
+        if harness == "dsh":
+            prompt += "\nReturn exactly one JSON object with this schema:\n" + json.dumps(schema())
+            (directory / "prompt.txt").write_text(prompt)
         with events.open("w") as out, (directory / "stderr.log").open("w") as err:
             run_command(
-                [*agent_prefix, "codex", "exec", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--json", "--output-schema",
-                 str(run / "schema.json"), "-o", str(result), "-"],
+                [*prefix, *argv],
                 stdin=subprocess.PIPE, input=prompt, text=True, stdout=out, stderr=err,
                 cwd=workspace, timeout=timeout,
             )
-        data = json.loads(result.read_text())
+        data = harnesses.read_result(harness, events, result)
         # A malformed final message must never start another paid iteration.
         if not isinstance(data, dict) or data.keys() != schema()["properties"].keys():
             raise ValueError("incomplete structured result")
         decision = data["decision"]
         if decision not in schema()["properties"]["decision"]["enum"]:
             raise ValueError("invalid loop decision")
+        if data["correctness"] not in schema()["properties"]["correctness"]["enum"] or any(
+            data[field] is not None and not isinstance(data[field], str)
+            for field in ("version", "baseline_version", "metric_and_unit")
+        ) or any(not isinstance(data[field], str) for field in ("evidence", "handoff")):
+            raise ValueError("invalid structured result fields")
+        if harness != "codex":
+            write_json(result, data)
         record.update(status=decision, result=data)
     except subprocess.TimeoutExpired as error:
         record.update(status="timeout", error=str(error))
@@ -103,7 +104,7 @@ def attempt(workspace, run, task, directory, *, instructions="", timeout=None, a
         record.update(status="error", error=str(error))
     finally:
         record.update(elapsed_seconds=round(time.monotonic() - started, 3),
-                      usage=read_usage(events) if events.exists() else None)
+                      usage=harnesses.read_usage(harness, events) if events.exists() else None)
         write_json(directory / "record.json", record)
         print(directory.relative_to(workspace), record["status"], flush=True)
     return record["status"]

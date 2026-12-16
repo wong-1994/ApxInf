@@ -12,6 +12,7 @@ import time
 from uuid import uuid4
 
 from model_opt_loop import attempt, run_command, schema, write_json
+from model_opt_harness import executable
 
 
 def assess(measure):
@@ -174,9 +175,9 @@ def assess_round(workspace, run, directory, record, state, config, deadline):
     return result["gain"], result
 
 
-def run_paired(args, workspace):
+def validate_paired(args, workspace):
     if any(value is not None and (not math.isfinite(value) or value <= 0)
-           for value in (args.stop_after_round, args.time_limit, args.miss_limit)):
+           for value in (args.rounds, args.stop_after_round, args.time_limit, args.miss_limit)):
         raise ValueError("paired limits must be finite and positive")
     config = json.loads(args.paired_config.read_text())
     if not isinstance(config, dict):
@@ -185,6 +186,7 @@ def run_paired(args, workspace):
         command(config, key)
     if "agent_prefix" in config:
         command(config, "agent_prefix")
+    executable(config.get("harness", "codex"), config)
     if "device_lock" in config and (not isinstance(config["device_lock"], str)
                                     or not Path(config["device_lock"]).is_absolute()):
         raise ValueError("device_lock must be an absolute path")
@@ -193,16 +195,21 @@ def run_paired(args, workspace):
         if key in config and (type(value) not in (int, float) or not math.isfinite(value) or value <= 0):
             raise ValueError(f"{key} must be finite and positive")
     clean_checkout(workspace)
+    return config
+
+
+def run_paired(args, workspace, *, stop_requested=None):
+    config = validate_paired(args, workspace)
     run = workspace / "devlocal" / args.experiment / "ralph"
     run.mkdir(exist_ok=True, parents=True)
     with contextlib.ExitStack() as stack:
         stack.enter_context(lock(run / "loop.lock"))
         if "device_lock" in config:
             stack.enter_context(lock(Path(config["device_lock"]).resolve()))
-        return paired_loop(args, workspace, run, config)
+        return paired_loop(args, workspace, run, config, stop_requested)
 
 
-def paired_loop(args, workspace, run, config):
+def paired_loop(args, workspace, run, config, stop_requested):
     path = run / "paired-state.json"
     if path.is_file():
         state = json.loads(path.read_text())
@@ -246,6 +253,9 @@ def paired_loop(args, workspace, run, config):
             number = state["active_round"] or state["next_round"]
             directory = run / f"round-{number:04}"
             if state["active_round"] is None:
+                if stop_requested is not None and stop_requested.exists():
+                    save("stopped")
+                    return 0
                 target = config.get("target_p50_ms")
                 if (target is not None and state["best_p50_ms"] is not None
                         and state["best_p50_ms"] <= target):
@@ -271,8 +281,11 @@ def paired_loop(args, workspace, run, config):
                     "The controller rebuilds and verifies both versions. "
                     "If you have no candidate, leave HEAD at the retained revision and report a null version."
                 )
+                notes = run / "operator.txt"
+                if notes.is_file():
+                    instructions += "\nOperator notes:\n" + notes.read_text()
                 attempt(workspace, run, state["objective"], directory, instructions=instructions,
-                        timeout=timeout, agent_prefix=config.get("agent_prefix", ()))
+                        timeout=timeout, settings=config)
                 started += 1
 
             record_path = directory / "record.json"
