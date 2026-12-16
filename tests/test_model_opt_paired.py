@@ -12,34 +12,78 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 from model_opt_paired import assess
 from model_opt_loop import attempt, schema
-import model_opt_pi05_950 as pi05_950
+import model_opt_pi05_ascend as pi05_ascend
 
 
 class PairedWorkflowTest(unittest.TestCase):
-    def test_950_verifier_checks_workload_and_preserves_numerical_rejection(self):
+    def test_ascend_workload_selects_hardware_precision_and_action_gate(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ("inputs", "compiled", "output"):
-                (root / name).mkdir()
-            inputs, compiled, output = (root / name for name in ("inputs", "compiled", "output"))
-            for name in ("images_u8.bin", "noise_bf16_u16le.bin", "reference-actions.f32"):
+            inputs = root / "inputs"
+            inputs.mkdir()
+            for name in ("images", "noise"):
                 (inputs / name).touch()
-            (inputs / "tokens.u32le").write_bytes(bytes(8))
-            (compiled / pi05_950.LIBRARY).touch()
-            result = {"model_variant": "bf16", "device": "Ascend NPU:1", "execution": "graph",
-                      "image_input": "patches", "token_count": 2, "iterations": 100, "warmup": 10,
-                      "validation": {"correct": False}, "latency_ms": {"p50": 31.6}}
-            argv = ["verify", "--checkpoint", str(root / "checkpoint"), "--inputs", str(inputs),
-                    "--device", "1", "--max-rel-l2", "0.05", "--max-abs-error", "0.05",
-                    str(compiled), str(output)]
-            with patch.object(sys, "argv", ["model_opt_pi05_950.py", *argv]), patch.object(
-                pi05_950.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps(result))
-            ) as run:
-                pi05_950.main()
-            self.assertEqual(json.loads((output / "benchmark-verified.json").read_text()), result)
-            command = run.call_args.args[0]
-            self.assertEqual(command[command.index("--token-count") + 1], "2")
-            self.assertEqual(run.call_args.kwargs["env"]["LD_LIBRARY_PATH"].split(os.pathsep)[0], str(compiled.resolve()))
+            (inputs / "tokens").write_bytes(bytes(8))
+            (inputs / "reference").write_bytes(bytes.fromhex("0000803f00000000"))
+            workload = {"checkpoint": str(root / "checkpoint"), "device": 1,
+                        "max_rel_l2": 0.05, "max_abs_error": 0.05,
+                        **{name: str(inputs / name) for name in ("images", "tokens", "noise", "reference")}}
+            config = root / "workload.json"
+            for hardware, variant, feature, library in (
+                ("950", "bf16", "ascend-950-fusions", "libapxinf_950_fusions.so"),
+                ("910b", "int8_dynamic", "ascend-910b-fusions", "libapxinf_910b_fusions.so"),
+            ):
+                with self.subTest(hardware=hardware):
+                    compiled, output = root / hardware, root / (hardware + "-output")
+                    compiled.mkdir()
+                    output.mkdir()
+                    settings = dict(workload, hardware=hardware, model_variant=variant)
+                    if variant == "int8_dynamic":
+                        settings["min_cosine"] = 0.999
+                    config.write_text(json.dumps(settings))
+                    settings = pi05_ascend.load_workload(config)
+
+                    generated = root / hardware / "cargo"
+                    lib_dir = generated / "fusions/lib"
+                    lib_dir.mkdir(parents=True)
+                    (lib_dir / library).touch()
+                    binary = generated / pi05_ascend.BINARY
+                    binary.touch()
+                    events = [
+                        {"reason": "compiler-artifact", "target": {"name": pi05_ascend.BINARY},
+                         "executable": str(binary)},
+                        {"reason": "build-script-executed", "out_dir": str(generated)},
+                    ]
+                    output_text = "\n".join(map(json.dumps, events))
+                    with patch.dict(os.environ, {}, clear=True), patch.object(
+                        pi05_ascend.subprocess, "run",
+                        return_value=subprocess.CompletedProcess([], 0, output_text),
+                    ) as run:
+                        pi05_ascend.build(settings, root, compiled)
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[command.index("--features") + 1], feature)
+                    self.assertTrue((compiled / library).is_file())
+
+                    result = {"model_variant": variant, "device": "Ascend NPU:1", "execution": "graph",
+                              "image_input": "patches", "token_count": 2, "iterations": 100, "warmup": 10,
+                              "action_horizon": 1, "action_dim": 2, "validation": {"correct": False},
+                              "latency_ms": {"p50": 31.6}}
+
+                    def benchmark(argv, **kwargs):
+                        if "--dump-actions-f32" in argv:
+                            Path(argv[argv.index("--dump-actions-f32") + 1]).write_bytes(
+                                (inputs / "reference").read_bytes())
+                        return subprocess.CompletedProcess([], 0, json.dumps(result))
+
+                    with patch.object(pi05_ascend.subprocess, "run", side_effect=benchmark) as run:
+                        pi05_ascend.verify(settings, compiled, output)
+                    measured = json.loads((output / "benchmark-verified.json").read_text())
+                    self.assertEqual(measured["validation"]["correct"], variant == "int8_dynamic")
+                    command = run.call_args.args[0]
+                    self.assertEqual(command[command.index("--token-count") + 1], "2")
+                    self.assertEqual(command[command.index("--model-variant") + 1], variant)
+                    self.assertEqual(run.call_args.kwargs["env"]["LD_LIBRARY_PATH"].split(os.pathsep)[0],
+                                     str(compiled))
 
     def test_round_uses_selected_harness_and_normalizes_result(self):
         with tempfile.TemporaryDirectory() as tmp:
