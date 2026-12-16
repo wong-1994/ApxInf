@@ -3,7 +3,9 @@
 import argparse
 import fcntl
 import json
+import os
 import re
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -48,7 +50,22 @@ def read_usage(path):
     return totals or None
 
 
-def attempt(workspace, run, task, directory):
+def run_command(argv, *, input=None, timeout=None, **kwargs):
+    with subprocess.Popen(argv, start_new_session=True, **kwargs) as process:
+        try:
+            process.communicate(input=input, timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, argv)
+
+
+def attempt(workspace, run, task, directory, *, instructions="", timeout=None, agent_prefix=()):
     directory.mkdir()
     prompt = (
         f"{(ROOT / 'skills/model-optimize/SKILL.md').read_text()}\n"
@@ -58,6 +75,7 @@ def attempt(workspace, run, task, directory):
         "Return the baseline and candidate measurements in the same metric and unit, "
         "using null for unavailable measurements. Identify both source versions. "
         "In handoff identify the best verified version, stop reason or next lead."
+        f"\n{instructions}"
     )
     result = directory / "result.json"
     events = directory / "events.jsonl"
@@ -65,10 +83,11 @@ def attempt(workspace, run, task, directory):
     record = {"status": "interrupted", "result": None}
     try:
         with events.open("w") as out, (directory / "stderr.log").open("w") as err:
-            subprocess.run(
-                ["codex", "exec", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--json", "--output-schema",
+            run_command(
+                [*agent_prefix, "codex", "exec", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--json", "--output-schema",
                  str(run / "schema.json"), "-o", str(result), "-"],
-                input=prompt, text=True, stdout=out, stderr=err, cwd=workspace, check=True,
+                stdin=subprocess.PIPE, input=prompt, text=True, stdout=out, stderr=err,
+                cwd=workspace, timeout=timeout,
             )
         data = json.loads(result.read_text())
         # A malformed final message must never start another paid iteration.
@@ -78,6 +97,8 @@ def attempt(workspace, run, task, directory):
         if decision not in schema()["properties"]["decision"]["enum"]:
             raise ValueError("invalid loop decision")
         record.update(status=decision, result=data)
+    except subprocess.TimeoutExpired as error:
+        record.update(status="timeout", error=str(error))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         record.update(status="error", error=str(error))
     finally:
@@ -92,17 +113,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("experiment", help="feature name under devlocal/")
     parser.add_argument("objective", nargs="?", help="required on first invocation")
-    parser.add_argument("--workspace", type=Path, default=ROOT,
+    parser.add_argument("--workspace", type=Path,
                         help="model checkout where Codex runs and evidence is stored")
     parser.add_argument("--rounds", type=int, help="maximum new attempts this invocation")
+    parser.add_argument("--paired-config", type=Path, help="JSON configuration for independent paired verification")
+    parser.add_argument("--stop-after-round", type=int, help="absolute round cap for paired runs")
+    parser.add_argument("--time-limit", type=float, help="paired invocation time budget in seconds")
+    parser.add_argument("--miss-limit", type=int, help="consecutive paired rejections before stopping")
     args = parser.parse_intermixed_args()
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", args.experiment):
         parser.error("use a kebab-case experiment name")
     if args.rounds is not None and args.rounds < 1:
         parser.error("--rounds must be positive")
-    workspace = args.workspace.resolve()
+    workspace = (args.workspace or ROOT).resolve()
     if not workspace.is_dir():
         parser.error("--workspace must name an existing checkout")
+    if args.paired_config:
+        if args.workspace is None:
+            parser.error("paired mode requires --workspace pointing to a dedicated checkout")
+        from model_opt_paired import run_paired
+        try:
+            return run_paired(args, workspace)
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            parser.exit(1, f"paired optimization: {error}\n")
+    if any(value is not None for value in (args.stop_after_round, args.time_limit, args.miss_limit)):
+        parser.error("paired limits require --paired-config")
     run = workspace / "devlocal" / args.experiment / "ralph"
     run.mkdir(exist_ok=True, parents=True)
     with (run / "loop.lock").open("a") as lock:
@@ -110,6 +145,8 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.error("this experiment is already running")
+        if (run / "paired-state.json").exists():
+            parser.error("resume this experiment with its --paired-config")
         objective = run / "objective.txt"
         if objective.exists():
             task = objective.read_text()
