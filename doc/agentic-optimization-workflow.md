@@ -58,6 +58,14 @@ by description from its skill catalog. For a project-local external skill, a
 symlink at `.agents/skills/<name>` can point to its skill directory. This keeps
 machine-specific installation paths out of the experiment objective.
 
+For Thor and Orin CUDA experiments, this checkout includes the
+[kernel-wiki](../skills/kernel-wiki/SKILL.md) and
+[ncu-report](../skills/ncu-report/SKILL.md) skills. Codex and Claude have
+project skill links for both. With a separate experiment checkout or container
+launcher, make both complete skill directories and the appropriate project
+links available inside the agent's workspace. The launcher must also provide
+access to the target GPU and Nsight Compute for profiling on the board.
+
 Without a round limit the loop continues until the agent reports completion,
 an external blocker, or the invocation fails. An explicit relaunch starts a new
 round. Use one checkout per active experiment. Codex uses the local CLI
