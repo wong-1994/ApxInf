@@ -25,7 +25,7 @@ use crate::ascend_pi05::backend::{
 };
 use apxinf_core::{DType, Error, Result, Shape, Tensor};
 
-use super::L3Policies;
+use super::{L3Policies, PrepareBlocks, WorkspaceRequirements};
 use crate::ascend_pi05::{
     weights::Bf16LanguageGateUp, Bf16DeviceActionLayer, Bf16DeviceLanguageLayer,
     Bf16DeviceVisionBlock, Bf16LinearWeights, GemmaVariantConfig,
@@ -1181,10 +1181,10 @@ pub(in crate::ascend_pi05::model) mod backbone {
     }
 
     pub struct Bf16Blocks {
-        pub(in crate::ascend_pi05::model) backend: Arc<Context>,
-        pub(in crate::ascend_pi05::model) config: Arc<Pi05Config>,
-        pub(in crate::ascend_pi05::model) weights: Arc<Bf16Weights>,
-        pub(in crate::ascend_pi05::model) policies: L3Policies,
+        pub(super) backend: Arc<Context>,
+        pub(super) config: Arc<Pi05Config>,
+        pub(super) weights: Arc<Bf16Weights>,
+        pub(super) policies: L3Policies,
     }
 
     impl Bf16Blocks {
@@ -1217,6 +1217,10 @@ pub(in crate::ascend_pi05::model) mod backbone {
                 weights,
                 policies,
             })
+        }
+
+        pub(in crate::ascend_pi05::model) fn calibration_weights(&self) -> &Bf16Weights {
+            &self.weights
         }
 
         fn ctx(&self) -> &Context {
@@ -1713,6 +1717,12 @@ pub(in crate::ascend_pi05::model) mod backbone {
         fn prepare_modulation(&self, embeddings: &[Tensor]) -> Result<Vec<Self::StepModulation>> {
             self.prepare_all_modulation(embeddings)
         }
+        fn load_modulation(
+            &self,
+            embeddings: &[Tensor],
+        ) -> Result<Option<Vec<Self::StepModulation>>> {
+            self.prepare_modulation(embeddings).map(Some)
+        }
         fn eager_modulation(
             &self,
             embeddings: &[Tensor],
@@ -1740,14 +1750,14 @@ pub(in crate::ascend_pi05::model) mod backbone {
     }
 }
 
-impl crate::ascend_pi05::model::PrepareBlocks for backbone::Bf16Blocks {
+impl PrepareBlocks for backbone::Bf16Blocks {
     fn backend(&self) -> &std::sync::Arc<crate::ascend_pi05::backend::Context> {
         &self.backend
     }
     fn workspace_requirements(
         &self,
         tokens: usize,
-    ) -> apxinf_core::Result<crate::ascend_pi05::model::WorkspaceRequirements> {
+    ) -> apxinf_core::Result<WorkspaceRequirements> {
         // Workspace pool for aclnn operators + output arena.
         // Two uses: (1) run_op workspace — alloc + rewind per op, only needs
         // peak single-op size; (2) allocate_output — accumulates without
@@ -1772,7 +1782,7 @@ impl crate::ascend_pi05::model::PrepareBlocks for backbone::Bf16Blocks {
                 .checked_add(64 * 1024 * 1024) // headroom for per-op aclnn workspace
                 .unwrap_or(base),
         };
-        Ok(crate::ascend_pi05::model::WorkspaceRequirements { bytes })
+        Ok(WorkspaceRequirements { bytes })
     }
     fn raw_patch_dtype(&self) -> apxinf_core::DType {
         apxinf_core::DType::BF16

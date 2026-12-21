@@ -24,6 +24,11 @@ pub struct PinnedReplay {
 }
 
 impl PinnedReplay {
+    /// Whether this build enables the pinned host replay path.
+    pub fn supported() -> bool {
+        cfg!(feature = "910b-fusions")
+    }
+
     pub fn new(patches: usize, noise: usize, ids: usize, actions: usize) -> Result<Self> {
         // Preserve DMA alignment for each independent copy.
         let size_error = || Error::Other("pinned replay buffer size overflow".into());

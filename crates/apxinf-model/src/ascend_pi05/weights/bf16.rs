@@ -111,7 +111,7 @@ pub use linear::*;
 // Fully materialized native-BF16 PI0.5 weights (Ascend device).
 
 use crate::ascend_pi05::backend::Context;
-use apxinf_core::{Result, Tensor};
+use apxinf_core::{Error, Result, Tensor};
 
 use crate::ascend_pi05::{
     ActionLayerWeights, AdaRmsNormWeights, LanguageLayerWeights, LayerNormWeights, Pi05Weights,
@@ -251,6 +251,11 @@ impl Bf16DeviceVisionBlock {
 }
 
 impl Bf16DeviceLanguageLayer {
+    pub(in crate::ascend_pi05) fn gate_up_storage_ptr(&self) -> Result<usize> {
+        self.gate_up.weight.storage().as_gpu().map(|handle| handle.ptr)
+            .ok_or_else(|| Error::Other("PI0.5 gate/up weight is not on NPU".into()))
+    }
+
     fn from_host(weights: &LanguageLayerWeights, backend: &Context, int8: bool) -> Result<Self> {
         Ok(Self {
             input_norm_scale: bf16_to_device(&weights.input_norm_scale, backend)?,

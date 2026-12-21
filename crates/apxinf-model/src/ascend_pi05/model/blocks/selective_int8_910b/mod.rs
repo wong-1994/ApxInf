@@ -1,7 +1,6 @@
-//! Native-BF16 π0.5 transformer-layer computation (Ascend NPU).
-//!
-//! Identical logic to `pi05::model::blocks::bf16` — only the backend import
-//! and error variant differ.
+//! Ascend 910B fused blocks with BF16 residuals and selective W8A8 projections.
+
+mod int8_dynamic;
 
 use crate::ascend_pi05::backend::ops::{attention_with_stats, FlashAttentionStats};
 use crate::ascend_pi05::backend::{
@@ -23,7 +22,7 @@ use crate::ascend_pi05::backend::{
 };
 use apxinf_core::{DType, Error, Result, Shape, Tensor};
 
-use super::L3Policies;
+use super::{L3Policies, PrepareBlocks, WorkspaceRequirements};
 use crate::ascend_pi05::{
     Bf16DeviceActionLayer, Bf16DeviceLanguageLayer, Bf16DeviceVisionBlock, Bf16LinearWeights,
     GemmaVariantConfig,
@@ -194,7 +193,7 @@ fn gemm_bf16(
     linear: &Bf16LinearWeights,
 ) -> Result<Tensor> {
     if linear.channel_scales.is_some() {
-        return super::int8_dynamic::project(ctx, policies, activation, linear, false);
+        return int8_dynamic::project(ctx, policies, activation, linear, false);
     }
     let weight = &linear.weight;
     let a = activation.shape().dims();
@@ -269,7 +268,7 @@ fn gemm_geglu_bf16(
     scratch_slot: Option<&mut Option<Bf16GeGluScratch>>,
 ) -> Result<Tensor> {
     if linear.channel_scales.is_some() {
-        return super::int8_dynamic::project(ctx, policies, activation, linear, true);
+        return int8_dynamic::project(ctx, policies, activation, linear, true);
     }
     let canonical_weight = &linear.weight;
     let a = activation.shape().dims();
@@ -338,7 +337,7 @@ fn language_mlp_projection_bf16(
 
     #[cfg(feature = "ascend-910b-fusions")]
     if let Some(width) =
-        super::int8_dynamic::wide_mlp_width(projected, &weights.gate_up, &weights.down)
+        int8_dynamic::wide_mlp_width(projected, &weights.gate_up, &weights.down)
     {
         let quantized = if weights.output.bias.is_none() {
             crate::ascend_pi05::backend::ops::try_add_rms_dynamic_quant(
@@ -355,7 +354,7 @@ fn language_mlp_projection_bf16(
             (out.codes, out.scales, out.hidden)
         } else {
             let fused = post_attention_norm()?;
-            let (codes, scales) = super::int8_dynamic::quantize(ctx, &fused.normalized)?;
+            let (codes, scales) = int8_dynamic::quantize(ctx, &fused.normalized)?;
             (codes, scales, fused.hidden)
         };
         let mut local = LanguageMlpScratch::default();
@@ -372,10 +371,10 @@ fn language_mlp_projection_bf16(
                 )?,
             ),
         };
-        let gate_up = super::int8_dynamic::code_gemm_args(
+        let gate_up = int8_dynamic::code_gemm_args(
             policies, &codes, &scales, &weights.gate_up, packed,
         )?;
-        let down = super::int8_dynamic::project_wide_mlp_down(
+        let down = int8_dynamic::project_wide_mlp_down(
             ctx,
             policies,
             gate_up,
@@ -1508,7 +1507,7 @@ fn vision_ffn_projection(
         gemm.policy = policies.gemm.clone();
         if try_gemm_bias_nz(ctx, GemmBiasArgs { gemm, bias })? {
             if let Some((codes, scales)) = try_vision_gelu_dynamic_quant(ctx, &biased)? {
-                return super::int8_dynamic::project_codes(
+                return int8_dynamic::project_codes(
                     ctx, policies, &codes, &scales, &weights.fc2, false,
                 );
             }
@@ -1585,10 +1584,10 @@ pub(in crate::ascend_pi05::model) mod backbone {
 
     pub struct Bf16Blocks {
         static_modulation: Option<Vec<Bf16StepModulation>>,
-        pub(in crate::ascend_pi05::model) backend: Arc<Context>,
-        pub(in crate::ascend_pi05::model) config: Arc<Pi05Config>,
-        pub(in crate::ascend_pi05::model) weights: Arc<Bf16Weights>,
-        pub(in crate::ascend_pi05::model) policies: L3Policies,
+        pub(super) backend: Arc<Context>,
+        pub(super) config: Arc<Pi05Config>,
+        pub(super) weights: Arc<Bf16Weights>,
+        pub(super) policies: L3Policies,
     }
 
     impl Bf16Blocks {
@@ -1615,7 +1614,7 @@ pub(in crate::ascend_pi05::model) mod backbone {
                 policies,
             };
             if cfg!(feature = "ascend-910b-fusions") {
-                let embeddings = crate::ascend_pi05::model::model::upload_time_embeddings_bf16(
+                let embeddings = crate::ascend_pi05::weights::upload_time_embeddings_bf16(
                     &blocks.config,
                     &blocks.backend,
                 )?;
@@ -1623,6 +1622,10 @@ pub(in crate::ascend_pi05::model) mod backbone {
                 crate::ascend_pi05::backend::synchronize(&blocks.backend)?;
             }
             Ok(blocks)
+        }
+
+        pub(in crate::ascend_pi05::model) fn calibration_weights(&self) -> &Bf16Weights {
+            &self.weights
         }
 
         fn ctx(&self) -> &Context {
@@ -2410,14 +2413,14 @@ pub(in crate::ascend_pi05::model) mod backbone {
     }
 }
 
-impl crate::ascend_pi05::model::PrepareBlocks for backbone::Bf16Blocks {
+impl PrepareBlocks for backbone::Bf16Blocks {
     fn backend(&self) -> &std::sync::Arc<crate::ascend_pi05::backend::Context> {
         &self.backend
     }
     fn workspace_requirements(
         &self,
         tokens: usize,
-    ) -> apxinf_core::Result<crate::ascend_pi05::model::WorkspaceRequirements> {
+    ) -> apxinf_core::Result<WorkspaceRequirements> {
         // Workspace pool for aclnn operators + output arena.
         // Two uses: (1) run_op workspace — alloc + rewind per op, only needs
         // peak single-op size; (2) allocate_output — accumulates without
@@ -2449,7 +2452,7 @@ impl crate::ascend_pi05::model::PrepareBlocks for backbone::Bf16Blocks {
                 .checked_add(64 * 1024 * 1024) // headroom for per-op aclnn workspace
                 .unwrap_or(base),
         };
-        Ok(crate::ascend_pi05::model::WorkspaceRequirements { bytes })
+        Ok(WorkspaceRequirements { bytes })
     }
     fn raw_patch_dtype(&self) -> apxinf_core::DType {
         apxinf_core::DType::BF16

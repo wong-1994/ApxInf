@@ -1,4 +1,4 @@
-//! W8A8 projections within the common BF16 residual composition.
+//! W8A8 projections within the 910B fused composition.
 use super::L3Policies;
 use crate::ascend_pi05::backend::{ops, Context};
 use crate::ascend_pi05::Bf16LinearWeights;

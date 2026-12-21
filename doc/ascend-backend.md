@@ -47,6 +47,20 @@ provider. A missing provider is reported explicitly.
 | `ascend-910b-fusions` | 910B native fusions and ACLNN | BF16 and selective INT8 |
 | `ascend-950-fusions` | 950 native fusions and ACLNN | Ascend 950 |
 
+The three native PI0.5 builds select independent implementations of
+`Blocks` and `PrepareBlocks` in
+[`model/blocks/`](../crates/apxinf-model/src/ascend_pi05/model/blocks/mod.rs).
+`ascend-910b-bf16` selects `bf16_910b.rs`, `ascend-910b-fusions` selects
+`selective_int8_910b/`, and `ascend-950-fusions` selects `bf16_950.rs`.
+The generic `ascend` build selects `bf16_cann.rs`.
+
+The runner owns buffers, capture, replay and transfers. It asks the model for
+a prepared forward and retains it until the graph is destroyed. Blocks own
+modulation preparation, cache layout and fusion. Each implementation uses the
+family's weights and Ascend L3 interface. The runner accesses execution support
+through `backend.rs`. CI runs `python3 scripts/check_ascend_architecture.py`
+to check the feature selection and dependency direction.
+
 The packed 910B BF16 and selective INT8 implementations come from independently
 measured source revisions `87a930c` (round 65) and `0e6b82c` (round 100), respectively. Build them
 separately. The BF16 implementation retains load-time packed weights and

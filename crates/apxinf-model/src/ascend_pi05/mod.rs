@@ -38,7 +38,7 @@ pub use backend::ImageLayout as AscendPi05ImageLayout;
 
 #[cfg(feature = "ascend")]
 pub use model::{
-    build_bf16_model, upload_time_embeddings_bf16, Bf16Model, Bf16PrefixKvCache,
+    build_bf16_model, Bf16Model, Bf16PrefixKvCache,
     Pi05CalibrationObserver,
 };
 
@@ -50,7 +50,7 @@ pub use model_runner::{capture_patches, capture_rgb, CapturedGraph};
 
 #[cfg(feature = "ascend")]
 pub use weights::{
-    Bf16Weights, Bf16LinearWeights, Bf16DeviceLayerNorm, Bf16DeviceVisionBlock,
+    upload_time_embeddings_bf16, Bf16Weights, Bf16LinearWeights, Bf16DeviceLayerNorm, Bf16DeviceVisionBlock,
     Bf16DeviceLanguageLayer, Bf16DeviceActionLayer,
     ActionLayerWeights, AdaRmsNormWeights, LanguageLayerWeights, LayerNormWeights,
     LinearWeights, Pi05Weights, VisionBlockWeights, VisionWeights,

@@ -100,11 +100,6 @@ impl Pi05CalibrationObserver {
             insert(&layer.qkv.weight, names.attention_norm.clone())?;
             if let Some(attention_output) = &names.attention_output {
                 insert(&layer.output.weight, attention_output.clone())?;
-                #[cfg(not(feature = "ascend-910b-bf16"))]
-                insert(
-                    &layer.gate_up.weight,
-                    names.mlp_norm.clone().expect("language tail site"),
-                )?;
                 insert(
                     &layer.down.weight,
                     names.mlp_activation.clone().expect("language tail site"),
@@ -142,10 +137,9 @@ impl Pi05CalibrationObserver {
         }
         insert(&weights.action_out.weight, "action.final_norm".into())?;
 
-        #[cfg(feature = "ascend-910b-bf16")]
         for (layer, names) in weights.language_layers.iter().zip(plan.language_layers()) {
             if let Some(name) = &names.mlp_norm {
-                sites.insert(layer.gate_up.storage_ptr()?, name.clone());
+                sites.insert(layer.gate_up_storage_ptr()?, name.clone());
             }
         }
         Ok(Self {
@@ -219,13 +213,13 @@ impl Pi05Model<Bf16Blocks> {
         embeddings: &[Tensor],
     ) -> Result<std::collections::BTreeMap<String, f32>> {
         let observer = Rc::new(Pi05CalibrationObserver::new(
-            self.blocks.backend.clone(),
-            &self.blocks.config,
-            &self.blocks.weights,
+            Arc::clone(self.backend()),
+            self.config(),
+            self.blocks.calibration_weights(),
         )?);
         let _guard = install_bf16_observer(observer.clone())?;
         self.infer(patches, ids, count, noise, embeddings, None)?;
-        backend::synchronize(&self.blocks.backend)?;
+        backend::synchronize(self.backend())?;
         observer.records()
     }
 }

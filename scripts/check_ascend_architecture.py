@@ -8,6 +8,7 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 CRATES = ROOT / "crates"
 ASCEND = CRATES / "apxinf-ascend"
+PI05 = CRATES / "apxinf-model/src/ascend_pi05"
 CHIPS = {"910", "950"}
 NATIVE_EXTENSIONS = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
 # Existing composed operators call these explicit, same-chip interfaces.
@@ -57,6 +58,99 @@ def check_native_sources(rust_ops):
                 if (source.is_absolute() or len(source.parts) < 3 or source.parts[1] != "native"
                         or not (provider / source).is_file()):
                     failures.append(f"{path.relative_to(ROOT)}: CMake source must be chip-local: {name}")
+    return failures
+
+
+def check_pi05():
+    failures = []
+    selector = PI05 / "model/blocks/mod.rs"
+    manifest = PI05.parents[1] / "Cargo.toml"
+    features = tomllib.loads(manifest.read_text())["features"]
+    for feature, provider in {
+        "ascend-910b-fusions": "910b-fusions",
+        "ascend-910b-bf16": "action-qkv-rope-910b",
+        "ascend-950-fusions": "950-fusions",
+    }.items():
+        if set(features.get(feature, ())) != {"ascend", f"apxinf-ascend/{provider}"}:
+            failures.append(f"{manifest.relative_to(ROOT)}: {feature} must select its own Ascend provider")
+    implementations = {
+        "selective_int8_910b/mod.rs": 'feature="ascend-910b-fusions"',
+        "bf16_910b.rs": 'feature="ascend-910b-bf16"',
+        "bf16_950.rs": 'feature="ascend-950-fusions"',
+        "bf16_cann.rs": (
+            'not(any(feature="ascend-910b-fusions",feature="ascend-910b-bf16",'
+            'feature="ascend-950-fusions"))'
+        ),
+    }
+    selector_code = rust_source(selector)
+    declarations = re.findall(
+        r'#\[cfg\((.*?)\)\]\s*#\[path\s*=\s*"([^"]+)"\]\s*pub\(super\)\s+mod\s+bf16\s*;',
+        selector_code, flags=re.S,
+    )
+    if (len(declarations) != len(implementations)
+            or len(re.findall(r"\bmod\s+\w+\s*;", selector_code)) != len(implementations)
+            or len(re.findall(r"#\s*\[\s*path\b", selector_code)) != len(implementations)
+            or {path: re.sub(r"\s+", "", cfg) for cfg, path in declarations} != implementations):
+        failures.append(f"{selector.relative_to(ROOT)}: select exactly one private blocks implementation per build")
+
+    for path in PI05.rglob("*.rs"):
+        rel = path.relative_to(PI05)
+        code = rust_source(path)
+        # Check qualified calls, grouped imports, visibility and source inclusion,
+        # including code gated out of the current build.
+        is_backend = rel == Path("backend.rs")
+        if not is_backend and re.search(r"\bapxinf_ascend\w*\b", code):
+            failures.append(f"{path.relative_to(ROOT)}: access Ascend through backend.rs")
+        if is_backend and re.search(r"\bapxinf_ascend\s*::\s*(?!l3\b)(?:\w+|\{|\*)", code):
+            failures.append(f"{path.relative_to(ROOT)}: use only the Ascend L3 interface")
+
+        layer = rel.parts[0]
+        if layer not in {"model_runner", "model", "weights"}:
+            continue
+        in_blocks = rel.parts[:2] == ("model", "blocks")
+        forbidden = {
+            "model_runner": r"blocks|weights|ops|load|L3Policies|Pi05Model|Bf16Model|Bf16\w*|StepModulation",
+            "model": (
+                r"model_runner|load|Pi05ModelRunner|Pi05PreparedInference|PinnedReplay|"
+                r"CapturedGraph|capture|with_session|prepare_with_session|VlaRequest|InferenceSpec"
+            ),
+            "weights": r"Pi05Model|ModelVariant|Pi05ModelRunner|Pi05PreparedInference",
+        }[layer]
+        forbidden_import = layer == "weights" and re.search(
+            r"\b(?:model|blocks|model_runner|load)\s*::"
+            r"|\buse\s+[^;]*::\s*\{[^;]*\b(?:model|blocks|model_runner|load)\b"
+            r"|::\s*(?:model|blocks|model_runner|load)\b",
+            code,
+        )
+        if forbidden_import or re.search(rf"\b(?:{forbidden})\b", code):
+            failures.append(f"{path.relative_to(ROOT)}: dependency bypasses the {layer} interface")
+        if re.search(r"\buse\s+(?:crate\s*::\s*)?ascend_pi05\s*::\s*\*", code):
+            failures.append(f"{path.relative_to(ROOT)}: root wildcard hides dependencies")
+        if re.search(r"\binclude\s*!\s*\(", code) or (
+            path not in {selector, PI05 / "weights/mod.rs"}
+            and re.search(r"#\s*\[\s*path\b", code)
+        ):
+            failures.append(f"{path.relative_to(ROOT)}: include source through the owning module")
+        if layer == "model_runner" or (layer == "model" and not in_blocks):
+            if re.search(r'\bfeature\s*=\s*"ascend-', code):
+                failures.append(f"{path.relative_to(ROOT)}: hardware selection belongs in construction, blocks or backend")
+        if not in_blocks:
+            continue
+        if path != selector:
+            if re.search(r"\b(?:bf16_cann|bf16_950|bf16_910b|selective_int8_910b)\b", code):
+                failures.append(f"{path.relative_to(ROOT)}: blocks implementations must be independent")
+            # Contracts are in blocks/mod.rs. Backbones may refer to the model
+            # module as a Rust visibility scope, but may not call up into it.
+            calls = re.sub(r"pub\s*\(\s*in\s+[^)]*\)", "", code)
+            if re.search(r"\bmodel\b|\b(?:Pi05Model|ModelVariant|PreparedForward)\b", calls):
+                failures.append(f"{path.relative_to(ROOT)}: blocks must not call the parent model")
+            if re.search(
+                r"\bblocks\s*::|::\s*blocks\b|\buse\s+[^;]*::\s*\{[^;]*\bblocks\b"
+                r"|\bsuper\s*::\s*bf16\b"
+                r"|\bsuper\s*::\s*super\s*::\s*(?!Blocks\b)",
+                calls,
+            ):
+                failures.append(f"{path.relative_to(ROOT)}: use local helpers and the Blocks contract")
     return failures
 
 
@@ -119,10 +213,7 @@ def check():
             for target in re.findall(prefixes + r"(\w+)\s*::", code):
                 if target in categories and target != current and target not in COMPOSITION.get(current, set()):
                     failures.append(f"{path.relative_to(ROOT)}: undeclared composition with {target}")
-    for path in (CRATES / "apxinf-model/src/ascend_pi05").rglob("*.rs"):
-        if re.search(r"\b(?:apxinf_ascend_runtime|apxinf_ascend_ops)\b|apxinf_ascend\s*::\s*(?:ffi|acl_tensor)\b",
-                     path.read_text()):
-            failures.append(f"{path.relative_to(ROOT)}: use the model-facing Ascend interface")
+    failures.extend(check_pi05())
     return failures
 
 

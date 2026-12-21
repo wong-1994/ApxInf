@@ -305,6 +305,10 @@ impl Bf16DeviceVisionBlock {
 }
 
 impl Bf16DeviceLanguageLayer {
+    pub(in crate::ascend_pi05) fn gate_up_storage_ptr(&self) -> Result<usize> {
+        self.gate_up.storage_ptr()
+    }
+
     fn from_host(
         weights: &LanguageLayerWeights,
         backend: &Context,

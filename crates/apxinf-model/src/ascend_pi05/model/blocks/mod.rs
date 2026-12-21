@@ -1,21 +1,45 @@
 //! PI0.5 Ascend semantic backbones and layers (BF16 residuals and selective INT8).
 
-#[cfg(all(feature = "ascend-910b-fusions", not(feature = "ascend-910b-bf16")))]
-pub(super) mod bf16;
-#[cfg(all(not(feature = "ascend-910b-fusions"), not(feature = "ascend-910b-bf16")))]
-#[path = "bf16_cann.rs"]
+#[cfg(feature = "ascend-910b-fusions")]
+#[path = "selective_int8_910b/mod.rs"]
 pub(super) mod bf16;
 #[cfg(feature = "ascend-910b-bf16")]
-#[path = "bf16_packed.rs"]
+#[path = "bf16_910b.rs"]
 pub(super) mod bf16;
-#[cfg(not(feature = "ascend-910b-bf16"))]
-mod int8_dynamic;
+#[cfg(feature = "ascend-950-fusions")]
+#[path = "bf16_950.rs"]
+pub(super) mod bf16;
+#[cfg(not(any(
+    feature = "ascend-910b-fusions",
+    feature = "ascend-910b-bf16",
+    feature = "ascend-950-fusions"
+)))]
+#[path = "bf16_cann.rs"]
+pub(super) mod bf16;
 
 pub(super) use bf16::backbone::Bf16Blocks;
 pub use bf16::backbone::Bf16PrefixKvCache;
 
-use crate::ascend_pi05::{backend, backend::DeviceBuffer, Pi05Config};
-use apxinf_core::{Result, Tensor};
+use crate::ascend_pi05::{backend, backend::DeviceBuffer, AscendPi05ImageLayout, Pi05Config};
+use apxinf_core::{DType, Result, Tensor};
+use std::sync::Arc;
+
+/// Resource requirements supplied by a model implementation.
+pub struct WorkspaceRequirements {
+    pub bytes: usize,
+}
+
+pub trait PrepareBlocks: Blocks + 'static {
+    fn backend(&self) -> &Arc<backend::Context>;
+    fn workspace_requirements(&self, tokens: usize) -> Result<WorkspaceRequirements>;
+    fn raw_patch_dtype(&self) -> DType;
+    fn preprocess(
+        &self,
+        images: &DeviceBuffer,
+        patches: &Tensor,
+        layout: AscendPi05ImageLayout,
+    ) -> Result<()>;
+}
 
 #[derive(Clone)]
 pub(in crate::ascend_pi05) struct L3Policies {
@@ -63,6 +87,14 @@ pub trait Blocks {
         position_offset: Option<usize>,
     ) -> Result<Self::Prefix>;
     fn prepare_modulation(&self, embeddings: &[Tensor]) -> Result<Vec<Self::StepModulation>>;
+    /// Model-owned device state prepared once when the model is loaded.
+    fn load_modulation(&self, _embeddings: &[Tensor]) -> Result<Option<Vec<Self::StepModulation>>> {
+        Ok(None)
+    }
+    /// Additional standalone device state needed by the captured forward.
+    fn capture_modulation(&self, _embeddings: &[Tensor]) -> Result<Option<Vec<Self::StepModulation>>> {
+        Ok(None)
+    }
     fn eager_modulation(&self, embeddings: &[Tensor]) -> Result<Option<Vec<Self::StepModulation>>>;
     fn step(
         &self,

@@ -4,6 +4,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'crates/apxinf-ascend*/**'
+      - 'crates/apxinf-model/Cargo.toml'
       - 'crates/apxinf-model/src/ascend_*/**'
       - 'scripts/check_ascend_architecture.py'
       - '.github/workflows/ascend-architecture.yml'

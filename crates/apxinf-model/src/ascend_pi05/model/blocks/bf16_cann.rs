@@ -31,7 +31,7 @@ use crate::ascend_pi05::backend::{
 };
 use apxinf_core::{DType, Error, Result, Shape, Tensor};
 
-use super::L3Policies;
+use super::{L3Policies, PrepareBlocks, WorkspaceRequirements};
 use crate::ascend_pi05::{
     Bf16DeviceActionLayer, Bf16DeviceLanguageLayer, Bf16DeviceVisionBlock, Bf16LinearWeights,
     GemmaVariantConfig,
@@ -1416,10 +1416,10 @@ pub(in crate::ascend_pi05::model) mod backbone {
     }
 
     pub struct Bf16Blocks {
-        pub(in crate::ascend_pi05::model) backend: Arc<Context>,
-        pub(in crate::ascend_pi05::model) config: Arc<Pi05Config>,
-        pub(in crate::ascend_pi05::model) weights: Arc<Bf16Weights>,
-        pub(in crate::ascend_pi05::model) policies: L3Policies,
+        pub(super) backend: Arc<Context>,
+        pub(super) config: Arc<Pi05Config>,
+        pub(super) weights: Arc<Bf16Weights>,
+        pub(super) policies: L3Policies,
     }
 
     impl Bf16Blocks {
@@ -1444,6 +1444,10 @@ pub(in crate::ascend_pi05::model) mod backbone {
                 weights,
                 policies,
             })
+        }
+
+        pub(in crate::ascend_pi05::model) fn calibration_weights(&self) -> &Bf16Weights {
+            &self.weights
         }
 
         fn ctx(&self) -> &Context {
@@ -1945,7 +1949,7 @@ pub(in crate::ascend_pi05::model) mod backbone {
         /// owns its device storage (deep copies the view-backed gates and the
         /// folded biases while their backing intermediates are still alive).
         /// See `prepare_all_modulation_inner` for the materialize flag.
-        pub(in crate::ascend_pi05) fn prepare_all_modulation_materialized(
+        fn prepare_all_modulation_materialized(
             &self,
             time_embeddings: &[Tensor],
         ) -> Result<Vec<Bf16StepModulation>> {
@@ -2415,6 +2419,12 @@ pub(in crate::ascend_pi05::model) mod backbone {
         fn prepare_modulation(&self, embeddings: &[Tensor]) -> Result<Vec<Self::StepModulation>> {
             self.prepare_all_modulation(embeddings)
         }
+        fn capture_modulation(
+            &self,
+            embeddings: &[Tensor],
+        ) -> Result<Option<Vec<Self::StepModulation>>> {
+            self.prepare_all_modulation_materialized(embeddings).map(Some)
+        }
         fn eager_modulation(
             &self,
             embeddings: &[Tensor],
@@ -2442,14 +2452,14 @@ pub(in crate::ascend_pi05::model) mod backbone {
     }
 }
 
-impl crate::ascend_pi05::model::PrepareBlocks for backbone::Bf16Blocks {
+impl PrepareBlocks for backbone::Bf16Blocks {
     fn backend(&self) -> &std::sync::Arc<crate::ascend_pi05::backend::Context> {
         &self.backend
     }
     fn workspace_requirements(
         &self,
         _tokens: usize,
-    ) -> apxinf_core::Result<crate::ascend_pi05::model::WorkspaceRequirements> {
+    ) -> apxinf_core::Result<WorkspaceRequirements> {
         // Workspace pool for aclnn operators + output tensor arena.
         // Two uses during graph capture: (1) run_op workspace — alloc +
         // rewind per op, only needs peak single-op size; (2) allocate_output
@@ -2467,7 +2477,7 @@ impl crate::ascend_pi05::model::PrepareBlocks for backbone::Bf16Blocks {
         // Pool is allocated ONCE (model-runner-level session reuse), so 6GB
         // does not cause HBM fragmentation.
         // If this returns Err in practice, increase here.
-        Ok(crate::ascend_pi05::model::WorkspaceRequirements {
+        Ok(WorkspaceRequirements {
             bytes: 6 * 1024 * 1024 * 1024,
         })
     }

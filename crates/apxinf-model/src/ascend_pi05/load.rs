@@ -1,6 +1,6 @@
 //! Load PI0.5 assets and assemble the Ascend model runner (BF16 residuals and selective INT8).
 
-use super::model::{build_bf16_model_with_policies, L3Policies, ModelVariant};
+use super::model::{build_bf16_model, ModelVariant};
 use super::*;
 use crate::auto::{LoadOptions, LoadedModel, ModelPrecision};
 use apxinf_core::Result;
@@ -29,17 +29,6 @@ pub(super) fn load_model_runner(
     backend: Arc<backend::Context>,
     options: &LoadOptions,
     config: Option<Pi05Config>,
-) -> Result<Pi05ModelRunner> {
-    let policies = L3Policies::default();
-    load_model_runner_with_policies(path, backend, options, config, policies)
-}
-
-fn load_model_runner_with_policies(
-    path: &Path,
-    backend: Arc<backend::Context>,
-    options: &LoadOptions,
-    config: Option<Pi05Config>,
-    policies: L3Policies,
 ) -> Result<Pi05ModelRunner> {
     let root = artifact_root(path);
     let config_path = root.join("config.json");
@@ -84,7 +73,7 @@ fn load_model_runner_with_policies(
         "[apxinf] host_weights generation: {:.3}s",
         gen_start.elapsed().as_secs_f64()
     );
-    apxinf_ascend::l3::reset_h2d_diagnostics();
+    backend::reset_h2d_diagnostics();
     let weights_start = std::time::Instant::now();
     #[cfg(feature = "ascend-910b-bf16")]
     let weights = Arc::new(Bf16Weights::from_host(&host_weights, &backend)?);
@@ -104,9 +93,9 @@ fn load_model_runner_with_policies(
         (weights_sync - weights_enqueue).as_secs_f64(),
         weights_sync.as_secs_f64()
     );
-    apxinf_ascend::l3::print_h2d_diagnostics();
+    backend::print_h2d_diagnostics();
 
-    apxinf_ascend::l3::reset_h2d_diagnostics();
+    backend::reset_h2d_diagnostics();
     let time_start = std::time::Instant::now();
     let time_embeddings = Arc::new(upload_time_embeddings_bf16(&config, &*backend)?);
     let time_enqueue = time_start.elapsed();
@@ -119,22 +108,10 @@ fn load_model_runner_with_policies(
         (time_sync - time_enqueue).as_secs_f64(),
         time_sync.as_secs_f64()
     );
-    apxinf_ascend::l3::print_h2d_diagnostics();
+    backend::print_h2d_diagnostics();
     let model_start = std::time::Instant::now();
-    let computation = build_bf16_model_with_policies(
-        Arc::clone(&backend),
-        Arc::clone(&config),
-        weights,
-        policies,
-    )?;
-    let model = if int8 {
-        ModelVariant::Int8Dynamic {
-            model: computation,
-            time_embeddings,
-        }
-    } else {
-        ModelVariant::bf16(computation, time_embeddings)?
-    };
+    let computation = build_bf16_model(Arc::clone(&backend), Arc::clone(&config), weights)?;
+    let model = ModelVariant::new(computation, time_embeddings, int8)?;
     eprintln!(
         "[apxinf] build_bf16_model: {:.3}s",
         model_start.elapsed().as_secs_f64()

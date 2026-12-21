@@ -1,15 +1,13 @@
 //! PI0.5's Ascend backend surface.
 //!
-//! Mirrors `pi05::backend` but re-exports `apxinf-ascend` types instead
-//! of `apxinf-cuda-new`. The L3 operator contracts (ops::*) have the same
-//! API, so `blocks/bf16.rs` logic is identical — only the backend import changes.
-
 use apxinf_core::{Error, NormalGenerator, Result, Tensor};
 
 pub(crate) use apxinf_ascend::l3::{
-    capture, ops, AscendBuffer as DeviceBuffer, AscendNewContext as Context, ExecutionSession,
+    capture, ops, print_diagnostics, print_h2d_diagnostics, reset_diagnostics, reset_h2d_diagnostics,
+    AscendBuffer as DeviceBuffer, AscendNewContext as Context, CapturedGraph, ExecutionSession,
 };
-pub(crate) use apxinf_ascend::l3::{sampling, transfers};
+pub(crate) use apxinf_ascend::l3::{pinned_replay::PinnedReplay, sampling, transfers};
+pub(crate) use apxinf_ascend::l3::workspace::{prepare_with_session, with_session};
 
 pub(crate) fn to_device(ctx: &Context, tensor: &Tensor) -> Result<Tensor> {
     ctx.ensure_context();

@@ -674,4 +674,7 @@ GPU numerical or performance parity.
 
 The Ascend PI0.5 port keeps model scheduling and checkpoint interpretation in
 `ascend_pi05`. It uses the [Ascend backend interface](ascend-backend.md),
-which selects the chip-specific operator implementation at build time.
+which selects the chip-specific operator implementation at build time. The
+Ascend PI0.5 model also selects independent native blocks at build time.
+The runner captures the same prepared-forward interface for each build and
+keeps the prepared state alive through graph destruction.
