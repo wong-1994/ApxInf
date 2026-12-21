@@ -19,25 +19,25 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_add_layer_norm)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_qkv_cube)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_qkv_bias_vector)");
-    let cann_root = std::env::var("ASCEND_HOME_PATH")
-        .unwrap_or_else(|_| "/usr/local/Ascend/cann-9.1.0/x86_64-linux".to_string());
-
-    link_runtime(&cann_root);
-
     let packed_bf16 = std::env::var_os("CARGO_FEATURE_ACTION_QKV_ROPE_910B").is_some();
     let int8 = std::env::var_os("CARGO_FEATURE_910B_FUSIONS").is_some();
     let fused_950 = std::env::var_os("CARGO_FEATURE_950_FUSIONS").is_some();
     assert!(usize::from(packed_bf16) + usize::from(int8) + usize::from(fused_950) <= 1,
         "select one Ascend native operator build");
+    if !(packed_bf16 || int8 || fused_950) {
+        return;
+    }
+    let cann_root = std::env::var("ASCEND_HOME_PATH")
+        .unwrap_or_else(|_| "/usr/local/Ascend/cann-9.1.0/x86_64-linux".to_string());
+
+    link_runtime(&cann_root);
     println!("cargo:rerun-if-env-changed=ASCEND_HOME_PATH");
-    if packed_bf16 || int8 || fused_950 {
-        let source = if fused_950 { "src/ops/npu950" } else { "src/ops/npu910" };
-        watch_native_inputs(source);
-        if packed_bf16 {
-            build_packed_bf16(source);
-        } else {
-            build_fusions(&cann_root, source, fused_950);
-        }
+    let source = if fused_950 { "src/ops/npu950" } else { "src/ops/npu910" };
+    watch_native_inputs(source);
+    if packed_bf16 {
+        build_packed_bf16(source);
+    } else {
+        build_fusions(&cann_root, source, fused_950);
     }
 }
 

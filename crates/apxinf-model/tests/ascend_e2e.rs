@@ -1,9 +1,9 @@
 //! End-to-end Ascend NPU inference test with synthetic weights.
 //!
 //! Requires a real Ascend NPU device. Run with:
-//!   APXINF_ASCEND_TEST=1 cargo test --features ascend --test ascend_e2e -- --nocapture --ignored
+//!   APXINF_ASCEND_TEST=1 cargo test --features ascend-910b-bf16 --test ascend_e2e -- --nocapture --ignored
 
-#![cfg(any(feature = "ascend", feature = "cuda"))]
+#![cfg(any(feature = "ascend-runtime", feature = "cuda"))]
 
 use apxinf_core::{Device, RngKey};
 use apxinf_model::auto::{AutoModel, LoadOptions, ModelPrecision, SyntheticWeights};
@@ -106,7 +106,7 @@ fn ascend_synthetic_e2e_inference() {
 /// Set `APXINF_WEIGHTS_PATH` to the directory containing `model.safetensors`.
 /// Set `APXINF_REAL_TEST=1` to run.
 ///
-/// On NPU:  `APXINF_REAL_TEST=1 APXINF_WEIGHTS_PATH=/path/to/pi05_libero cargo test --features ascend --test ascend_e2e real_weights -- --nocapture --ignored`
+/// On NPU:  `APXINF_REAL_TEST=1 APXINF_WEIGHTS_PATH=/path/to/pi05_libero cargo test --features ascend-910b-bf16 --test ascend_e2e real_weights -- --nocapture --ignored`
 /// On CUDA: `APXINF_REAL_TEST=1 APXINF_WEIGHTS_PATH=/path/to/pi05_libero cargo test --features cuda --test ascend_e2e real_weights -- --nocapture --ignored`
 #[test]
 #[ignore]
@@ -125,7 +125,7 @@ fn real_weights_e2e_inference() {
         "model.safetensors not found in {weights_path}"
     );
 
-    let device = if cfg!(feature = "ascend") {
+    let device = if cfg!(feature = "ascend-runtime") {
         Device::Npu(0)
     } else if cfg!(feature = "cuda") {
         Device::Cuda(0)

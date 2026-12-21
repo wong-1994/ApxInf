@@ -50,11 +50,11 @@ pub(super) fn load_model_runner(
         .parse::<ModelVariantChoice>()?;
     let int8 = match model_variant {
         ModelVariantChoice::Auto | ModelVariantChoice::Bf16 => false,
-        #[cfg(not(feature = "ascend-910b-bf16"))]
+        #[cfg(feature = "ascend-910b-fusions")]
         ModelVariantChoice::Int8Dynamic => true,
         _ => {
             return Err(Error::Other(
-                "PI0.5 Ascend supports bf16 or int8_dynamic".into(),
+                "PI0.5 Ascend supports bf16 on all dedicated builds and int8_dynamic on ascend-910b-fusions".into(),
             ))
         }
     };
@@ -75,9 +75,9 @@ pub(super) fn load_model_runner(
     );
     backend::reset_h2d_diagnostics();
     let weights_start = std::time::Instant::now();
-    #[cfg(feature = "ascend-910b-bf16")]
+    #[cfg(not(feature = "ascend-910b-fusions"))]
     let weights = Arc::new(Bf16Weights::from_host(&host_weights, &backend)?);
-    #[cfg(not(feature = "ascend-910b-bf16"))]
+    #[cfg(feature = "ascend-910b-fusions")]
     let weights = Arc::new(if int8 {
         Bf16Weights::from_host_selective_int8(&host_weights, &backend)?
     } else {

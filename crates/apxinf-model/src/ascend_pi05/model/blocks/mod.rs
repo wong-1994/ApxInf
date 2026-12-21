@@ -4,19 +4,11 @@
 #[path = "selective_int8_910b/mod.rs"]
 pub(super) mod bf16;
 #[cfg(feature = "ascend-910b-bf16")]
-#[path = "bf16_910b.rs"]
+#[path = "bf16_910b/mod.rs"]
 pub(super) mod bf16;
-#[cfg(feature = "ascend-950-fusions")]
-#[path = "bf16_950.rs"]
+#[cfg(feature = "ascend-950-bf16")]
+#[path = "bf16_950/mod.rs"]
 pub(super) mod bf16;
-#[cfg(not(any(
-    feature = "ascend-910b-fusions",
-    feature = "ascend-910b-bf16",
-    feature = "ascend-950-fusions"
-)))]
-#[path = "bf16_cann.rs"]
-pub(super) mod bf16;
-
 pub(super) use bf16::backbone::Bf16Blocks;
 pub use bf16::backbone::Bf16PrefixKvCache;
 
@@ -52,7 +44,7 @@ pub(in crate::ascend_pi05) struct L3Policies {
 impl Default for L3Policies {
     fn default() -> Self {
         let mut gemm = backend::ops::GemmPolicy::default();
-        #[cfg(all(not(feature = "ascend-910b-fusions"), not(feature = "ascend-910b-bf16")))]
+        #[cfg(feature = "ascend-950-bf16")]
         { gemm.impl_preference = backend::ops::GemmImpl::AclnnFusedMatmul; }
         Self { gemm, attention: backend::ops::AttentionPolicy::default(), #[cfg(feature = "ascend-910b-bf16")] mqa_910b: None }
     }

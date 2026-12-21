@@ -159,6 +159,10 @@ an archived build directory and a fresh result directory. It writes
 cosine ≥ 0.999, relative L2 ≤ 0.05 and maximum absolute error ≤ 0.05.
 Configure all jobs using the device to acquire the same lock file.
 
+For 910B packed BF16, use `hardware: "910b"` and `model_variant: "bf16"`
+with the BF16 checkpoint, inputs and action reference. The adapter builds
+`ascend-910b-bf16`, whose native kernels are linked into the benchmark.
+
 ### PI0.5 BF16 on Ascend 950 with DSH
 
 On the 950 host, prepare a clean detached checkout that DSH can edit and

@@ -69,19 +69,17 @@ def check_pi05():
     for feature, provider in {
         "ascend-910b-fusions": "910b-fusions",
         "ascend-910b-bf16": "action-qkv-rope-910b",
-        "ascend-950-fusions": "950-fusions",
+        "ascend-950-bf16": "950-fusions",
     }.items():
-        if set(features.get(feature, ())) != {"ascend", f"apxinf-ascend/{provider}"}:
+        if set(features.get(feature, ())) != {"ascend-runtime", f"apxinf-ascend/{provider}"}:
             failures.append(f"{manifest.relative_to(ROOT)}: {feature} must select its own Ascend provider")
     implementations = {
         "selective_int8_910b/mod.rs": 'feature="ascend-910b-fusions"',
-        "bf16_910b.rs": 'feature="ascend-910b-bf16"',
-        "bf16_950.rs": 'feature="ascend-950-fusions"',
-        "bf16_cann.rs": (
-            'not(any(feature="ascend-910b-fusions",feature="ascend-910b-bf16",'
-            'feature="ascend-950-fusions"))'
-        ),
+        "bf16_910b/mod.rs": 'feature="ascend-910b-bf16"',
+        "bf16_950/mod.rs": 'feature="ascend-950-bf16"',
     }
+    if "ascend" in features or (selector.parent / "bf16_cann.rs").exists():
+        failures.append("PI0.5 Ascend requires a dedicated build and blocks directory")
     selector_code = rust_source(selector)
     declarations = re.findall(
         r'#\[cfg\((.*?)\)\]\s*#\[path\s*=\s*"([^"]+)"\]\s*pub\(super\)\s+mod\s+bf16\s*;',

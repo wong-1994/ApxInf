@@ -601,7 +601,11 @@ impl AutoModel {
                 return crate::musa_pi05::load(path, device, options, config);
             }
 
-            #[cfg(feature = "ascend")]
+            #[cfg(any(
+                feature = "ascend-910b-bf16",
+                feature = "ascend-910b-fusions",
+                feature = "ascend-950-bf16"
+            ))]
             if matches!(device, Device::Npu(_)) {
                 return crate::ascend_pi05::load(path, device, options, None);
             }

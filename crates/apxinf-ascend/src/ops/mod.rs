@@ -12,15 +12,12 @@ pub use npu950::*;
 /// Check that the selected native kernels match the bound device.
 pub fn validate_device(ctx: &crate::runtime::execution::AscendNewContext) -> apxinf_core::Result<()> {
     let expected = if cfg!(feature = "950-fusions") {
-        Some("Ascend950")
+        "Ascend950"
     } else if cfg!(feature = "action-qkv-rope-910b") {
-        Some("Ascend910B4-1")
-    } else if cfg!(feature = "910b-fusions") {
-        Some("Ascend910B")
+        "Ascend910B4-1"
     } else {
-        None
+        "Ascend910B"
     };
-    let Some(expected) = expected else { return Ok(()) };
     ctx.ensure_context();
     let chip = unsafe { crate::runtime::ffi::acl::aclrtGetSocName() };
     let name = if chip.is_null() {

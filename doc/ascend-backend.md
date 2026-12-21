@@ -42,17 +42,18 @@ provider. A missing provider is reported explicitly.
 
 | Cargo feature on `apxinf-model` | Operator implementation | PI0.5 workload |
 | --- | --- | --- |
-| `ascend` | ACLNN | BF16 and selective INT8 |
 | `ascend-910b-bf16` | 910B4-1 packed BF16 kernels | BF16 |
 | `ascend-910b-fusions` | 910B native fusions and ACLNN | BF16 and selective INT8 |
-| `ascend-950-fusions` | 950 native fusions and ACLNN | Ascend 950 |
+| `ascend-950-bf16` | 950 native fusions and ACLNN | BF16 |
+
+Select one hardware-specific feature when building Ascend support. The same
+feature names apply to the workspace binary and Python bindings.
 
 The three native PI0.5 builds select independent implementations of
 `Blocks` and `PrepareBlocks` in
 [`model/blocks/`](../crates/apxinf-model/src/ascend_pi05/model/blocks/mod.rs).
-`ascend-910b-bf16` selects `bf16_910b.rs`, `ascend-910b-fusions` selects
-`selective_int8_910b/`, and `ascend-950-fusions` selects `bf16_950.rs`.
-The generic `ascend` build selects `bf16_cann.rs`.
+`ascend-910b-bf16` selects `bf16_910b/`, `ascend-910b-fusions` selects
+`selective_int8_910b/`, and `ascend-950-bf16` selects `bf16_950/`.
 
 The runner owns buffers, capture, replay and transfers. It asks the model for
 a prepared forward and retains it until the graph is destroyed. Blocks own

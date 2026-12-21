@@ -42,7 +42,6 @@ hip = ["apxinf-model/hip"]
 # Forward Ascend support to the model crate, so `device="npu:N"` reaches the
 # ascend_pi05 runtime. Builds without CANN too; loading then reports why it
 # cannot.
-ascend = ["apxinf-model/ascend"]
-ascend-910b-fusions = ["ascend", "apxinf-model/ascend-910b-fusions"]
-ascend-910b-bf16 = ["ascend", "apxinf-model/ascend-910b-bf16"]
-ascend-950-fusions = ["ascend", "apxinf-model/ascend-950-fusions"]
+ascend-910b-fusions = ["apxinf-model/ascend-910b-fusions"]
+ascend-910b-bf16 = ["apxinf-model/ascend-910b-bf16"]
+ascend-950-bf16 = ["apxinf-model/ascend-950-bf16"]

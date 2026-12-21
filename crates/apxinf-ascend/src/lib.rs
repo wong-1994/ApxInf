@@ -3,6 +3,12 @@
 //! Model code uses the typed execution and operator interfaces in [`l3`].
 //! The portable [`AscendBackend`] adapter remains available to existing callers.
 
+#![cfg(any(
+    feature = "910b-fusions",
+    feature = "action-qkv-rope-910b",
+    feature = "950-fusions"
+))]
+
 pub mod backend;
 pub mod kv_cache;
 pub mod l3;

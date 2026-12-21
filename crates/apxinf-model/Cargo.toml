@@ -60,10 +60,10 @@ musa-mttx = ["musa", "apxinf-musa/mttx"]
 # Huawei Ascend NPU inference through CANN/ACL, independent of the CUDA, HIP
 # and MUSA features: any of them may be enabled together, and a process then
 # holds several backends at once.
-ascend = ["dep:apxinf-ascend"]
-ascend-910b-fusions = ["ascend", "apxinf-ascend/910b-fusions"]
-ascend-910b-bf16 = ["ascend", "apxinf-ascend/action-qkv-rope-910b"]
-ascend-950-fusions = ["ascend", "apxinf-ascend/950-fusions"]
+ascend-runtime = ["dep:apxinf-ascend"]
+ascend-910b-fusions = ["ascend-runtime", "apxinf-ascend/910b-fusions"]
+ascend-910b-bf16 = ["ascend-runtime", "apxinf-ascend/action-qkv-rope-910b"]
+ascend-950-bf16 = ["ascend-runtime", "apxinf-ascend/950-fusions"]
 
 [[example]]
 name = "pi05_bench"
@@ -79,7 +79,7 @@ required-features = ["hip"]
 
 [[example]]
 name = "pi05_ascend_bench"
-required-features = ["ascend"]
+required-features = ["ascend-runtime"]
 
 [[example]]
 name = "gr00t_bench"

@@ -10,9 +10,10 @@ import struct
 import subprocess
 
 BINARY = "pi05_ascend_bench"
-HARDWARE = {
-    "910b": ("ascend-910b-fusions", "libapxinf_910b_fusions.so", "Ascend910B4"),
-    "950": ("ascend-950-fusions", "libapxinf_950_fusions.so", "Ascend950PR_9589"),
+BUILDS = {
+    ("910b", "bf16"): ("ascend-910b-bf16", None, "Ascend910B4"),
+    ("910b", "int8_dynamic"): ("ascend-910b-fusions", "libapxinf_910b_fusions.so", "Ascend910B4"),
+    ("950", "bf16"): ("ascend-950-bf16", "libapxinf_950_fusions.so", "Ascend950PR_9589"),
 }
 FILE_ARGS = {
     "images": "--images-u8",
@@ -26,9 +27,8 @@ def load_workload(path):
     workload = json.loads(path.read_text())
     if not isinstance(workload, dict):
         raise ValueError("workload must be a JSON object")
-    if workload.get("hardware") not in tuple(HARDWARE) or workload.get("model_variant") not in (
-        "bf16", "int8_dynamic"
-    ):
+    selection = (workload.get("hardware"), workload.get("model_variant"))
+    if not all(isinstance(value, str) for value in selection) or selection not in BUILDS:
         raise ValueError("select a supported hardware and model_variant")
     for key in ("checkpoint", *FILE_ARGS):
         if not isinstance(workload.get(key), str) or not Path(workload[key]).is_absolute():
@@ -48,7 +48,7 @@ def load_workload(path):
 
 
 def build(workload, workspace, output):
-    feature, library_name, default_soc = HARDWARE[workload["hardware"]]
+    feature, library_name, default_soc = BUILDS[workload["hardware"], workload["model_variant"]]
     soc = workload.get("soc", os.environ.get("APXINF_ASCEND_SOC", default_soc))
     if not isinstance(soc, str) or not soc.lower().startswith("ascend" + workload["hardware"][:3]):
         raise ValueError(f"SoC {soc} does not match {workload['hardware']}")
@@ -64,14 +64,15 @@ def build(workload, workspace, output):
         event = json.loads(line)
         if event["reason"] == "compiler-artifact" and event["target"]["name"] == BINARY:
             executable = event["executable"]
-        if event["reason"] == "build-script-executed":
+        if library_name is not None and event["reason"] == "build-script-executed":
             candidate = Path(event["out_dir"]) / "fusions" / "lib" / library_name
             if candidate.is_file():
                 library = candidate
-    if executable is None or library is None:
+    if executable is None or (library_name is not None and library is None):
         raise RuntimeError("Cargo did not identify the benchmark and its fusion library")
     shutil.copy2(executable, output / BINARY)
-    shutil.copy2(library, output / library_name)
+    if library is not None:
+        shutil.copy2(library, output / library_name)
 
 
 def validate_actions(actual, golden, workload):
@@ -96,8 +97,8 @@ def validate_actions(actual, golden, workload):
 
 
 def verify(workload, compiled, output):
-    library = HARDWARE[workload["hardware"]][1]
-    if not (compiled / library).is_file():
+    library = BUILDS[workload["hardware"], workload["model_variant"]][1]
+    if library is not None and not (compiled / library).is_file():
         raise ValueError(f"missing archived library: {compiled / library}")
 
     checkpoint = Path(workload["checkpoint"]).resolve()

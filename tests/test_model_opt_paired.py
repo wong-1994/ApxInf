@@ -30,11 +30,13 @@ class PairedWorkflowTest(unittest.TestCase):
                         **{name: str(inputs / name) for name in ("images", "tokens", "noise", "reference")}}
             config = root / "workload.json"
             for hardware, variant, feature, library in (
-                ("950", "bf16", "ascend-950-fusions", "libapxinf_950_fusions.so"),
+                ("910b", "bf16", "ascend-910b-bf16", None),
+                ("950", "bf16", "ascend-950-bf16", "libapxinf_950_fusions.so"),
                 ("910b", "int8_dynamic", "ascend-910b-fusions", "libapxinf_910b_fusions.so"),
             ):
                 with self.subTest(hardware=hardware):
-                    compiled, output = root / hardware, root / (hardware + "-output")
+                    case = f"{hardware}-{variant}"
+                    compiled, output = root / case, root / (case + "-output")
                     compiled.mkdir()
                     output.mkdir()
                     settings = dict(workload, hardware=hardware, model_variant=variant)
@@ -43,10 +45,11 @@ class PairedWorkflowTest(unittest.TestCase):
                     config.write_text(json.dumps(settings))
                     settings = pi05_ascend.load_workload(config)
 
-                    generated = root / hardware / "cargo"
+                    generated = root / (case + "-cargo")
                     lib_dir = generated / "fusions/lib"
                     lib_dir.mkdir(parents=True)
-                    (lib_dir / library).touch()
+                    if library is not None:
+                        (lib_dir / library).touch()
                     binary = generated / pi05_ascend.BINARY
                     binary.touch()
                     events = [
@@ -62,7 +65,10 @@ class PairedWorkflowTest(unittest.TestCase):
                         pi05_ascend.build(settings, root, compiled)
                     command = run.call_args.args[0]
                     self.assertEqual(command[command.index("--features") + 1], feature)
-                    self.assertTrue((compiled / library).is_file())
+                    self.assertEqual(
+                        {path.name for path in compiled.iterdir()},
+                        {pi05_ascend.BINARY, library} if library else {pi05_ascend.BINARY},
+                    )
 
                     result = {"model_variant": variant, "device": "Ascend NPU:1", "execution": "graph",
                               "image_input": "patches", "token_count": 2, "iterations": 100, "warmup": 10,
