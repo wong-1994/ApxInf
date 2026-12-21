@@ -12,8 +12,12 @@ import subprocess
 BINARY = "pi05_ascend_bench"
 BUILDS = {
     ("910b", "bf16"): ("ascend-910b-bf16", None, "Ascend910B4"),
-    ("910b", "int8_dynamic"): ("ascend-910b-fusions", "libapxinf_910b_fusions.so", "Ascend910B4"),
-    ("950", "bf16"): ("ascend-950-bf16", "libapxinf_950_fusions.so", "Ascend950PR_9589"),
+    ("910b", "int8_dynamic"): ("ascend-910b-selective-int8", "libapxinf_910b_selective_int8_kernels.so", "Ascend910B4"),
+    ("950", "bf16"): ("ascend-950-bf16", "libapxinf_950_bf16_kernels.so", "Ascend950PR_9589"),
+}
+LEGACY_ARCHIVED_LIBRARIES = {
+    "libapxinf_910b_selective_int8_kernels.so": "libapxinf_910b_fusions.so",
+    "libapxinf_950_bf16_kernels.so": "libapxinf_950_fusions.so",
 }
 FILE_ARGS = {
     "images": "--images-u8",
@@ -99,7 +103,9 @@ def validate_actions(actual, golden, workload):
 def verify(workload, compiled, output):
     library = BUILDS[workload["hardware"], workload["model_variant"]][1]
     if library is not None and not (compiled / library).is_file():
-        raise ValueError(f"missing archived library: {compiled / library}")
+        legacy = LEGACY_ARCHIVED_LIBRARIES[library]
+        if not (compiled / legacy).is_file():
+            raise ValueError(f"missing archived library: {compiled / library}")
 
     checkpoint = Path(workload["checkpoint"]).resolve()
     if "denoise_steps" in workload or "image_resolution" in workload:

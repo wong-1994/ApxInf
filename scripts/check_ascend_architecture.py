@@ -67,14 +67,14 @@ def check_pi05():
     manifest = PI05.parents[1] / "Cargo.toml"
     features = tomllib.loads(manifest.read_text())["features"]
     for feature, provider in {
-        "ascend-910b-fusions": "910b-fusions",
-        "ascend-910b-bf16": "action-qkv-rope-910b",
-        "ascend-950-bf16": "950-fusions",
+        "ascend-910b-selective-int8": "910b-selective-int8",
+        "ascend-910b-bf16": "910b-bf16",
+        "ascend-950-bf16": "950-bf16",
     }.items():
         if set(features.get(feature, ())) != {"ascend-runtime", f"apxinf-ascend/{provider}"}:
             failures.append(f"{manifest.relative_to(ROOT)}: {feature} must select its own Ascend provider")
     implementations = {
-        "selective_int8_910b/mod.rs": 'feature="ascend-910b-fusions"',
+        "selective_int8_910b/mod.rs": 'feature="ascend-910b-selective-int8"',
         "bf16_910b/mod.rs": 'feature="ascend-910b-bf16"',
         "bf16_950/mod.rs": 'feature="ascend-950-bf16"',
     }

@@ -4,9 +4,9 @@
 //! The portable [`AscendBackend`] adapter remains available to existing callers.
 
 #![cfg(any(
-    feature = "910b-fusions",
-    feature = "action-qkv-rope-910b",
-    feature = "950-fusions"
+    feature = "910b-selective-int8",
+    feature = "910b-bf16",
+    feature = "950-bf16"
 ))]
 
 pub mod backend;

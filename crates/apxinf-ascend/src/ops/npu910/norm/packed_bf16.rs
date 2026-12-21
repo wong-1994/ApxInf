@@ -548,7 +548,7 @@ pub fn bias_residual_rms_norm(ctx: &AscendNewContext, args: BiasResidualRmsNormA
 
 /// Bias + residual + Layer norm.
 pub fn bias_residual_layer_norm(ctx: &AscendNewContext, args: BiasResidualLayerNormArgs<'_>) -> Result<()> {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if let Some(bias) = args.bias {
         if [args.input, args.residual, &*args.hidden, &*args.normalized]
             .iter()
@@ -573,7 +573,7 @@ pub fn bias_residual_layer_norm(ctx: &AscendNewContext, args: BiasResidualLayerN
     layer_norm(ctx, LayerNormArgs::new(args.hidden, args.weight, args.norm_bias, args.normalized, args.eps))
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn add_layer_norm_910b(
     ctx: &AscendNewContext,
     args: &BiasResidualLayerNormArgs<'_>,
@@ -638,7 +638,7 @@ pub fn ada_gate_residual_rms_norm(
     ctx: &AscendNewContext,
     args: AdaGateResidualRmsNormArgs<'_>,
 ) -> Result<()> {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if try_ada_gate_residual_rms_norm_910b(ctx, &args)? {
         return Ok(());
     }
@@ -650,7 +650,7 @@ pub fn ada_gate_residual_rms_norm(
     adaptive_rms_norm(ctx, AdaptiveRmsNormArgs::new(args.hidden, args.norm_style, args.normalized, args.eps))
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn try_ada_gate_residual_rms_norm_910b(
     ctx: &AscendNewContext,
     args: &AdaGateResidualRmsNormArgs<'_>,
@@ -726,7 +726,7 @@ fn try_ada_gate_residual_rms_norm_910b(
     Ok(true)
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 extern "C" {
     fn aclrtlaunch_apxinf_ada_gate_residual_rms_norm_910b(
         blocks: u32,

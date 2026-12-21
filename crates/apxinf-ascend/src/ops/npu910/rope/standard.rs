@@ -157,11 +157,19 @@ fn get_or_compute_cos_sin(
 
 // ── Implementation ────────────────────────────────────────────────────
 
-/// Allocate the NZ value cache for the 951-row prefix RoPE path.
-#[cfg(feature = "910b-fusions")]
-pub fn try_allocate_rope_packed_prefix_value(ctx: &AscendNewContext) -> Result<Option<Tensor>> {
+/// Whether prefix RoPE can publish the packed value cache directly.
+#[cfg(feature = "910b-selective-int8")]
+pub fn supports_rope_packed_prefix_value() -> bool {
     #[cfg(apxinf_910b4_rope_vector)]
-    if super::super::fusions::prefer_rope_packed_prefix_value() {
+    return super::super::fusions::prefer_rope_packed_prefix_value();
+    #[cfg(not(apxinf_910b4_rope_vector))]
+    false
+}
+
+/// Allocate the NZ value cache for the 951-row prefix RoPE path.
+#[cfg(feature = "910b-selective-int8")]
+pub fn try_allocate_rope_packed_prefix_value(ctx: &AscendNewContext) -> Result<Option<Tensor>> {
+    if supports_rope_packed_prefix_value() {
         return ctx
             .allocate_output(
                 Shape::new(super::super::attention::SMALL_MQA_PACKED_VALUE_SHAPE.to_vec()),
@@ -169,12 +177,12 @@ pub fn try_allocate_rope_packed_prefix_value(ctx: &AscendNewContext) -> Result<O
             )
             .map(Some);
     }
-    let _ = ctx;
     Ok(None)
 }
 
-/// Write dense K/V for prefix attention, and write and pad the NZ value cache for action PV.
-#[cfg(feature = "910b-fusions")]
+/// Write dense prefix K/V and the NZ value cache for action PV.
+/// Clear the physical tail in both layouts when the dense caches have 1024 rows.
+#[cfg(feature = "910b-selective-int8")]
 pub fn rope_with_packed_prefix_value(
     ctx: &AscendNewContext,
     args: RopeArgs<'_>,
@@ -205,7 +213,7 @@ pub fn rope_with_packed_prefix_value(
 }
 
 /// Write the action suffix to both the ND and the padded NZ value caches.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn rope_with_packed_action_value(
     ctx: &AscendNewContext,
     args: RopeArgs<'_>,
@@ -215,7 +223,7 @@ pub fn rope_with_packed_action_value(
 }
 
 /// Write the action value suffix only to the NZ cache consumed by padded MQA.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn rope_with_nz_action_value(
     ctx: &AscendNewContext,
     args: RopeArgs<'_>,
@@ -224,7 +232,7 @@ pub fn rope_with_nz_action_value(
     rope_with_action_value_layout(ctx, args, packed_value, false)
 }
 
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 fn rope_with_action_value_layout(
     ctx: &AscendNewContext,
     args: RopeArgs<'_>,
@@ -295,7 +303,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
     let k_out_ptr = k_out_base + kv_offset_bytes;
     let v_out_ptr = v_out_base + kv_offset_bytes;
 
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if args.semantic == RopeSemantic::SplitQkvRope && args.bias.is_none()
         && super::super::fusions::experiment_flag("l_rope_v2")
         && super::super::fusions::supports_rope_v2(ctx, &args)
@@ -304,7 +312,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
         super::super::fusions::enqueue_rope_v2(ctx, &args, cos, sin)?;
         return Ok(());
     }
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if args.semantic == RopeSemantic::SplitQkvRope && args.bias.is_none()
         && super::super::fusions::supports_rope(ctx, &args)
     {
@@ -313,15 +321,15 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
         return Ok(());
     }
     // Apply bias while splitting vision QKV.
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     let use_fused_bias = args.semantic == RopeSemantic::SplitQkvBias
         && super::super::fusions::prefer_qkv_bias_fusion(seq_len);
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if use_fused_bias && super::super::fusions::use_qkv_bias_v2(ctx, &args) {
         super::super::fusions::enqueue_qkv_bias_v2(ctx, &args)?;
         return Ok(());
     }
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if use_fused_bias && super::super::fusions::supports_qkv_bias(ctx, &args) {
         super::super::fusions::enqueue_qkv_bias(ctx, &args)?;
         return Ok(());

@@ -61,7 +61,7 @@ pub fn bias_gelu(
     bias: &Tensor,
     out: &mut Tensor,
 ) -> Result<()> {
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if super::fusions::experiment_flag("v_bias_gelu")
         && super::fusions::supports_bias_gelu(ctx, input, bias, out)
     {
@@ -312,5 +312,5 @@ fn device_ptr(tensor: &Tensor) -> Result<usize> {
     }
 }
 
-#[cfg(feature = "950-fusions")]
+#[cfg(feature = "950-bf16")]
 pub(super) mod native;

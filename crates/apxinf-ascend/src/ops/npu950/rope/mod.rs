@@ -197,7 +197,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
     let k_out_ptr = k_out_base + kv_offset_bytes;
     let v_out_ptr = v_out_base + kv_offset_bytes;
 
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if args.semantic == RopeSemantic::SplitQkvRope && args.bias.is_none()
         && super::fusions::experiment_flag("l_rope_v2")
         && super::fusions::supports_rope_v2(ctx, &args)
@@ -206,7 +206,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
         super::fusions::enqueue_rope_v2(ctx, &args, cos, sin)?;
         return Ok(());
     }
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if args.semantic == RopeSemantic::SplitQkvRope && args.bias.is_none()
         && super::fusions::supports_rope(ctx, &args)
     {
@@ -215,7 +215,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
         return Ok(());
     }
     // Vision split+bias: one vector pass replaces SplitWithSize + 3 bias Adds.
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if args.semantic == RopeSemantic::SplitQkvBias
         && super::fusions::experiment_flag("v_qkv_bias")
         && super::fusions::experiment_flag("v_qkv_bias_v2")
@@ -224,7 +224,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
         super::fusions::enqueue_qkv_bias_v2(ctx, &args)?;
         return Ok(());
     }
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if args.semantic == RopeSemantic::SplitQkvBias
         && super::fusions::experiment_flag("v_qkv_bias")
         && super::fusions::supports_qkv_bias(ctx, &args)
@@ -407,5 +407,5 @@ fn add_inplace_2d(
         .map_err(|e| Error::Other(format!("rope add_inplace_2d broadcast: {e}")))
 }
 
-#[cfg(feature = "950-fusions")]
+#[cfg(feature = "950-bf16")]
 pub(super) mod native;

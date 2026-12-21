@@ -99,7 +99,7 @@ impl AclTensor {
         Self { raw }
     }
 
-    #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+    #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
     // Physical [N,K], logical [K,N] for transposed-B GEMM.
     pub fn from_device_transposed_2d(ptr: usize, k: usize, n: usize, dtype: DType) -> Self {
         let dims = [k as i64, n as i64];
@@ -121,7 +121,7 @@ impl AclTensor {
         Self { raw }
     }
 
-    #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+    #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
     pub fn from_device_nz_i8(ptr: usize, k: usize, n: usize) -> Self {
         let dims = [k as i64, n as i64];
         let strides = [n as i64, 1];
@@ -142,7 +142,7 @@ impl AclTensor {
         Self { raw }
     }
 
-    #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+    #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
     pub fn from_device_nz_bf16(ptr: usize, k: usize, n: usize) -> Self {
         let dims = [k as i64, n as i64];
         let strides = [n as i64, 1];

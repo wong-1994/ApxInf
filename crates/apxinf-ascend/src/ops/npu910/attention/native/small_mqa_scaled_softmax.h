@@ -8,21 +8,27 @@ constexpr uint32_t SMALL_MQA_PADDED_KEYS = 1024;
 // The ND FP32 reduction needs one 8-float block and 64 scratch floats per row.
 constexpr uint32_t SMALL_MQA_WORK_BYTES = 4 * 1024;
 
-template<bool Padded, uint32_t Pitch>
+template<bool Padded, uint32_t Pitch, bool MaskBeforeReduction = false>
 __aicore__ inline void ComputeSmallMqaScaledSoftmax(
     const LocalTensor<bfloat16_t>& result, const LocalTensor<bfloat16_t>& logits,
     const LocalTensor<float>& values, const LocalTensor<float>& probabilities,
     const LocalTensor<uint8_t>& work, uint32_t count) {
     constexpr uint32_t cols = SMALL_MQA_COLS;
     constexpr uint32_t fp32Block = 32 / sizeof(float);
+    static_assert(!MaskBeforeReduction || (Padded && Pitch == SMALL_MQA_PADDED_KEYS));
     const uint32_t elements = count * Pitch;
     Cast(values, logits, RoundMode::CAST_NONE, elements);
     PipeBarrier<PIPE_V>();
     Muls(values, values, 0.0625f, elements);
     PipeBarrier<PIPE_V>();
 
-    // oriSrcK restricts the reduction to the live keys.
-    const SoftMaxShapeInfo shape{count, Pitch, count, cols};
+    if constexpr (MaskBeforeReduction) {
+        // Finite live scores make these padded keys contribute exp(-large) = 0.
+        uint64_t tailMask[2] = {~uint64_t(0) << (64 - (Pitch - cols)), 0};
+        Duplicate(values[Pitch - 64], -3.402823466e+38f, tailMask, count, 1, Pitch / fp32Block);
+        PipeBarrier<PIPE_V>();
+    }
+    const SoftMaxShapeInfo shape{count, Pitch, count, MaskBeforeReduction ? Pitch : cols};
     SoftMaxTiling tiling{};
     tiling.srcM = tiling.outMaxM = tiling.splitM = tiling.reduceM = count;
     tiling.srcK = tiling.splitK = Pitch;
@@ -33,7 +39,7 @@ __aicore__ inline void ComputeSmallMqaScaledSoftmax(
     SoftMax<float>(probabilities, values, work, tiling, shape);
     PipeBarrier<PIPE_V>();
     Cast(result, probabilities, RoundMode::CAST_RINT, elements);
-    if constexpr (Padded) {
+    if constexpr (Padded && !MaskBeforeReduction) {
         // PV consumes all physical columns, including the 23 inactive lanes.
         PipeBarrier<PIPE_V>();
         uint64_t tailMask[2] = {0, ~uint64_t(0) << (64 - (Pitch - cols))};

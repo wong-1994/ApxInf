@@ -61,7 +61,7 @@ pub fn bias_gelu(
     bias: &Tensor,
     out: &mut Tensor,
 ) -> Result<()> {
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if super::super::fusions::experiment_flag("v_bias_gelu")
         && super::super::fusions::supports_bias_gelu(ctx, input, bias, out)
     {

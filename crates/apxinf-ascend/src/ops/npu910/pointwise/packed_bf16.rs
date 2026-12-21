@@ -107,7 +107,7 @@ fn pointwise_geglu(ctx: &AscendNewContext, args: PointwiseArgs<'_>) -> Result<()
 
 /// BiasActivation: out = activation(input + bias)
 fn pointwise_bias_activation(ctx: &AscendNewContext, args: PointwiseArgs<'_>) -> Result<()> {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if args.activation == PointwiseActivation::Gelu {
         if let Some(bias) = args.bias {
             if try_vision_bias_gelu_910b(ctx, args.input, bias, args.out)? {
@@ -226,7 +226,7 @@ fn pointwise_bias_activation(ctx: &AscendNewContext, args: PointwiseArgs<'_>) ->
     }
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn try_vision_bias_gelu_910b(
     ctx: &AscendNewContext,
     input: &Tensor,

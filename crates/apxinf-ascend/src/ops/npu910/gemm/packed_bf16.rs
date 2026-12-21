@@ -286,14 +286,14 @@ pub fn gemm_weight_nz(
             "BF16 NZ GEMM shape/dtype/device mismatch".into(),
         ));
     }
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if a_dims == [951, 16384]
         && b_dims == [16384, 2048]
         && try_packed_gemm_910b(ctx, a, b, out, aclrtlaunch_apxinf_prefix_down_910b)?
     {
         return Ok(());
     }
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if a_dims == [50, 1024]
         && b_dims == [1024, 2560]
         && try_packed_gemm_910b(ctx, a, b, out, aclrtlaunch_apxinf_action_qkv_910b)?
@@ -305,12 +305,12 @@ pub fn gemm_weight_nz(
 
 /// Whether the backend can use the fixed-shape packed action kernels on this device.
 pub fn action_weight_nz_supported(_ctx: &AscendNewContext) -> bool {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     {
         _ctx.ensure_context();
         super::super::supports_910b4_1_kernels()
     }
-    #[cfg(not(feature = "action-qkv-rope-910b"))]
+    #[cfg(not(feature = "910b-bf16"))]
     false
 }
 
@@ -321,13 +321,13 @@ pub fn try_action_mlp_weight_nz(
     _gate_up: &Bf16NzWeight,
     _down: &Bf16NzWeight,
 ) -> Result<Option<Tensor>> {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     return action_mlp_910b(_ctx, _a, _gate_up, _down);
-    #[cfg(not(feature = "action-qkv-rope-910b"))]
+    #[cfg(not(feature = "910b-bf16"))]
     Ok(None)
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn action_mlp_910b(
     ctx: &AscendNewContext,
     a: &Tensor,
@@ -416,7 +416,7 @@ pub fn pack_prefix_gate_up_pairs(
     _ctx: &AscendNewContext,
     _weight: &Bf16NzWeight,
 ) -> Result<Option<Tensor>> {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     {
         _ctx.ensure_context();
         if _weight.logical_shape().dims() != [2048, 32768]
@@ -450,7 +450,7 @@ pub fn pack_prefix_gate_up_pairs(
         _ctx.inner().synchronize_stream().map_err(Error::Other)?;
         Ok(Some(paired))
     }
-    #[cfg(not(feature = "action-qkv-rope-910b"))]
+    #[cfg(not(feature = "910b-bf16"))]
     Ok(None)
 }
 
@@ -464,13 +464,13 @@ pub fn try_prefix_residual_mlp_weight_nz(
     _gate_up: &Tensor,
     _down: &Bf16NzWeight,
 ) -> Result<Option<(Tensor, Tensor)>> {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     return prefix_mlp_910b(_ctx, _input, _residual, _scale, _eps, _gate_up, _down);
-    #[cfg(not(feature = "action-qkv-rope-910b"))]
+    #[cfg(not(feature = "910b-bf16"))]
     Ok(None)
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn prefix_mlp_910b(
     ctx: &AscendNewContext,
     input: &Tensor,
@@ -589,13 +589,13 @@ pub fn try_vision_mlp_weight_nz(
     _bias: &Tensor,
     _fc2: &Bf16NzWeight,
 ) -> Result<Option<Tensor>> {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     return vision_mlp_910b(_ctx, _a, _fc1, _bias, _fc2);
-    #[cfg(not(feature = "action-qkv-rope-910b"))]
+    #[cfg(not(feature = "910b-bf16"))]
     Ok(None)
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn vision_mlp_910b(
     ctx: &AscendNewContext,
     a: &Tensor,
@@ -681,11 +681,11 @@ fn vision_mlp_910b(
     Ok(Some(out))
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 type PackedGemmLaunch =
     unsafe extern "C" fn(u32, acl::aclrtStream, *mut c_void, *mut c_void, *mut c_void) -> u32;
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn try_packed_gemm_910b(
     ctx: &AscendNewContext,
     a: &Tensor,
@@ -723,7 +723,7 @@ fn try_packed_gemm_910b(
     Ok(true)
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 extern "C" {
     fn aclrtlaunch_apxinf_action_qkv_910b(
         blocks: u32,
@@ -756,7 +756,7 @@ fn matmul(
     weight: MatmulWeight<'_>,
     out: &Tensor,
 ) -> Result<()> {
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if let MatmulWeight::Nz(b) = &weight {
         if a.shape().dims() == [951, 2048]
             && b.logical_shape().dims() == [2048, 32768]
@@ -871,7 +871,7 @@ fn matmul_geglu(
     let gemm_out = ctx.allocate_output(gemm_out_shape.clone(), dtype)?;
     matmul(ctx, a, weight, &gemm_out)?;
 
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if try_geglu_910b(ctx, &gemm_out, out)? {
         return Ok(());
     }
@@ -909,7 +909,7 @@ fn matmul_geglu(
     Ok(())
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn try_geglu_910b(ctx: &AscendNewContext, input: &Tensor, out: &Tensor) -> Result<bool> {
     let &[rows, width] = out.shape().dims() else {
         return Ok(false);
@@ -950,7 +950,7 @@ fn try_geglu_910b(ctx: &AscendNewContext, input: &Tensor, out: &Tensor) -> Resul
     Ok(true)
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 extern "C" {
     fn aclrtlaunch_apxinf_geglu_910b(
         blocks: u32,

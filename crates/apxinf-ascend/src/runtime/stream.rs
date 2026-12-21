@@ -52,6 +52,16 @@ impl AscendEvent {
         acl::check(ret, "aclrtRecordEvent")
     }
 
+    pub fn wait_on(&self, stream: aclrtStream) -> Result<(), String> {
+        let ret = unsafe { acl::aclrtStreamWaitEvent(stream, self.raw) };
+        acl::check(ret, "aclrtStreamWaitEvent")
+    }
+
+    pub fn reset_on(&self, stream: aclrtStream) -> Result<(), String> {
+        let ret = unsafe { acl::aclrtResetEvent(self.raw, stream) };
+        acl::check(ret, "aclrtResetEvent")
+    }
+
     pub fn synchronize(&self) -> Result<(), String> {
         let ret = unsafe { acl::aclrtSynchronizeEvent(self.raw) };
         acl::check(ret, "aclrtSynchronizeEvent")

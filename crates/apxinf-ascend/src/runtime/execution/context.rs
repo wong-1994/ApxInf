@@ -7,14 +7,15 @@ use crate::runtime::execution::buffer::AscendBuffer;
 
 /// L3 context for Ascend NPU, mirroring `apxinf_cuda_new::CudaContext`.
 pub struct AscendNewContext {
-    #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+    #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
     #[doc(hidden)]
     pub nz_weights: std::cell::RefCell<
         std::collections::HashMap<(usize, u64, usize, usize, usize, usize, usize), (Tensor, Tensor)>,
     >,
+    pub(super) capture_stream: std::cell::Cell<Option<usize>>,
     device_id: usize,
     inner: std::sync::Arc<std::sync::Mutex<crate::runtime::AscendContext>>,
-    #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+    #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
     #[doc(hidden)]
     pub packed_weights:
         std::cell::RefCell<std::collections::HashMap<(usize, u64, usize, usize), (Tensor, Tensor)>>,
@@ -26,11 +27,12 @@ impl AscendNewContext {
         let inner = crate::runtime::AscendContext::new(device_id)
             .map_err(|e| Error::Other(format!("AscendNewContext init: {e}")))?;
         Ok(Self {
+            capture_stream: std::cell::Cell::new(None),
             device_id,
             inner: std::sync::Arc::new(std::sync::Mutex::new(inner)),
-            #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+            #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
             packed_weights: Default::default(),
-            #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+            #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
             nz_weights: Default::default(),
         })
     }
@@ -77,7 +79,9 @@ impl AscendNewContext {
     /// Raw ACL stream pointer (for passing to aclnn operators).
     pub fn raw_stream(&self) -> crate::runtime::ffi::acl::aclrtStream {
         self.ensure_context();
-        self.inner.lock().unwrap().raw_stream()
+        self.capture_stream
+            .get()
+            .map_or_else(|| self.inner.lock().unwrap().raw_stream(), |stream| stream as _)
     }
 
     /// Reference to the underlying AscendContext.

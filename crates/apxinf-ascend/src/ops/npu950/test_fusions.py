@@ -1,6 +1,6 @@
 """Independent torch references for the 950 native library (requires torch_npu).
 
-Usage: python test_fusions.py /path/to/libapxinf_950_fusions.so
+Usage: python test_fusions.py /path/to/libapxinf_950_bf16_kernels.so
 Runs on NPU:0; do not overlap other profiling or benchmark jobs.
 """
 import ctypes

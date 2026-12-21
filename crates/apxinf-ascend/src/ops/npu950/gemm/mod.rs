@@ -176,7 +176,7 @@ pub fn gemm(ctx: &AscendNewContext, args: GemmArgs<'_>) -> Result<()> {
     let out_ptr = device_ptr(args.out)?;
 
     let acl_a = crate::runtime::acl_tensor::AclTensor::from_device(a_ptr, args.a.shape(), dtype);
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     let use_nz = args.b.dtype() == DType::BF16
         && args.b.shape().dims().len() == 2
         && args.b.shape().dims()[0] % 16 == 0
@@ -190,7 +190,7 @@ pub fn gemm(ctx: &AscendNewContext, args: GemmArgs<'_>) -> Result<()> {
             || (args.a.shape().dims()[0] == 50
                 && (args.b.shape().dims() == [1024, 8192]
                     || args.b.shape().dims() == [4096, 1024])));
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     let acl_b = if use_nz && args.weight_version.is_some() {
         let d = args.b.shape().dims();
         let w = nz_bf16_weight(ctx, args.b, args.weight_version.unwrap())?;
@@ -198,7 +198,7 @@ pub fn gemm(ctx: &AscendNewContext, args: GemmArgs<'_>) -> Result<()> {
     } else {
         weight_descriptor(ctx, args.b, args.weight_version)?
     };
-    #[cfg(not(feature = "950-fusions"))]
+    #[cfg(not(feature = "950-bf16"))]
     let acl_b = weight_descriptor(ctx, args.b, args.weight_version)?;
     let acl_out = crate::runtime::acl_tensor::AclTensor::from_device(out_ptr, args.out.shape(), dtype);
 
@@ -273,7 +273,7 @@ pub fn gemm_geglu(ctx: &AscendNewContext, args: GemmGegluArgs<'_>) -> Result<()>
         },
     )?;
 
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if super::fusions::try_geglu(ctx, &gemm_out, args.gemm.out)? {
         return Ok(());
     }
@@ -325,7 +325,7 @@ pub(super) fn device_ptr(tensor: &Tensor) -> Result<usize> {
 /// Prepare a physical [N,K] copy once for explicitly immutable weights.
 /// Source storage is retained so a cached pointer cannot be recycled; packing
 /// is standalone storage and must finish during warmup, before capture.
-#[cfg(feature = "950-fusions")]
+#[cfg(feature = "950-bf16")]
 fn transposed_weight(
     ctx: &AscendNewContext,
     weight: &Tensor,
@@ -353,7 +353,7 @@ fn transposed_weight(
     Ok(packed)
 }
 
-#[cfg(feature = "950-fusions")]
+#[cfg(feature = "950-bf16")]
 fn nz_weight(ctx: &AscendNewContext, weight: &Tensor, version: WeightVersion) -> Result<Tensor> {
     let dims = weight.shape().dims();
     let (k, n) = (dims[0], dims[1]);
@@ -380,7 +380,7 @@ fn nz_weight(ctx: &AscendNewContext, weight: &Tensor, version: WeightVersion) ->
     Ok(packed)
 }
 
-#[cfg(feature = "950-fusions")]
+#[cfg(feature = "950-bf16")]
 fn nz_bf16_weight(
     ctx: &AscendNewContext,
     weight: &Tensor,
@@ -417,13 +417,13 @@ fn weight_descriptor(
 ) -> Result<crate::runtime::acl_tensor::AclTensor> {
     // Large down projections favor ND on 910B: physical transpose selects
     // a slower tiling. Keep logical weights and quantization unchanged.
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if weight.dtype() == DType::BF16 && weight.shape().dims() == [16384, 2048] {
         return Ok(crate::runtime::acl_tensor::AclTensor::from_device(
             device_ptr(weight)?, weight.shape(), weight.dtype(),
         ));
     }
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if let Some(version) =
         version.filter(|_| weight.dtype() == DType::BF16 && weight.shape().dims().len() == 2)
     {
@@ -530,7 +530,7 @@ fn gemm_w8a8(
             t.dtype(),
         ))
     };
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     let packed = if let Some(version) = args
         .weight_version
         .filter(|_| a[0] >= 128 && b[0] % 16 == 0 && b[1] % 32 == 0)
@@ -539,13 +539,13 @@ fn gemm_w8a8(
     } else {
         None
     };
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     let b_descriptor = if let Some(weight) = &packed {
         crate::runtime::acl_tensor::AclTensor::from_device_nz_i8(device_ptr(weight)?, b[0], b[1])
     } else {
         desc(args.b)?
     };
-    #[cfg(not(feature = "950-fusions"))]
+    #[cfg(not(feature = "950-bf16"))]
     let b_descriptor = desc(args.b)?;
     let (a, b, row, channel, out) = (
         desc(args.a)?,
@@ -720,13 +720,13 @@ mod int8_tests {
             assert!(gemm(&ctx, bad).is_err());
             drop(captured);
         }
-        #[cfg(feature = "950-fusions")]
+        #[cfg(feature = "950-bf16")]
         {
             check_immutable_w8a8_packing_reference_replay_and_version(&ctx);
             check_bf16_nz_reference_replay(&ctx);
         }
     }
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     fn check_bf16_nz_reference_replay(ctx: &AscendNewContext) {
         for (m, k, n) in [
             (50, 2048, 1024),
@@ -779,7 +779,7 @@ mod int8_tests {
             );
         }
     }
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     fn check_immutable_w8a8_packing_reference_replay_and_version(ctx: &AscendNewContext) {
         for (m, k, n) in [
             (17, 2048, 2048),

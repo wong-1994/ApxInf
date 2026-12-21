@@ -47,6 +47,24 @@ impl ModelVariant {
         })
     }
 
+    pub(in crate::ascend_pi05) fn overlap_cuts(&self, count: usize) -> Option<&'static [usize]> {
+        let config = self.model.config();
+        let cuts: &[usize] = if config.language.depth == 18 { &[8, 12, 14, 16] } else { &[9] };
+        let tokens = config.num_views * config.patches_per_view() + count;
+        (self.int8 && cuts[cuts.len() - 1] < config.language.depth
+            && self.model.blocks.supports_overlap(tokens)).then_some(cuts)
+    }
+
+    pub(in crate::ascend_pi05) fn infer_overlapped<'a>(
+        &self, patches: &Tensor, ids: &DeviceBuffer, count: usize, noise: &Tensor, cuts: &[usize],
+        regions: &mut backend::CaptureRegions<'a>, secondary: &backend::CaptureStream,
+        session: &'a backend::ExecutionSession,
+    ) -> Result<Tensor> {
+        let vision = self.model.encode_vision(patches)?;
+        let embedded = self.model.embed_prefix(&vision, ids, count)?;
+        self.model.blocks.infer_overlapped(&embedded, noise, cuts, regions, secondary, session)
+    }
+
     pub(in crate::ascend_pi05) fn name(&self) -> &'static str {
         if self.int8 { "int8_dynamic" } else { "bf16" }
     }

@@ -1,6 +1,44 @@
 use std::ffi::c_void;
 
 extern "C" {
+    #[cfg(apxinf_910b4_action_attention_output)]
+    pub(in crate::ops::npu910) fn aclrtlaunch_pi05_action_attention_output(
+        blocks: u32,
+        stream: *mut c_void,
+        activation: *mut c_void,
+        weight: *mut c_void,
+        output: *mut c_void,
+    ) -> i32;
+    #[cfg(apxinf_910b4_vision_out_cube)]
+    pub(in crate::ops::npu910) fn aclrtlaunch_pi05_vision_out_cube(
+        blocks: u32,
+        stream: *mut c_void,
+        input: *mut c_void,
+        weight: *mut c_void,
+        output: *mut c_void,
+    ) -> i32;
+    #[cfg(apxinf_910b4_language_down)]
+    pub(in crate::ops::npu910) fn aclrtlaunch_pi05_language_down(
+        blocks: u32,
+        stream: *mut c_void,
+        input: *mut c_void,
+        weight: *mut c_void,
+        row_scales: *mut c_void,
+        channel_scales: *mut c_void,
+        slots: *mut c_void,
+        out: *mut c_void,
+    ) -> i32;
+    pub(in crate::ops::npu910) fn aclrtlaunch_pi05_vision_fc2(
+        blocks: u32,
+        stream: *mut c_void,
+        input: *mut c_void,
+        weight: *mut c_void,
+        row_scales: *mut c_void,
+        channel_scales: *mut c_void,
+        slots: *mut c_void,
+        output: *mut c_void,
+    ) -> i32;
+    #[cfg(apxinf_910b4_vision_gelu_quant)]
     #[cfg(apxinf_910b4_geglu_quant_vector)]
     pub(in crate::ops::npu910) fn aclrtlaunch_pi05_language_gate_up_geglu(
         blocks: u32,
@@ -11,6 +49,7 @@ extern "C" {
         channel_scales: *mut c_void,
         slots: *mut c_void,
         activated: *mut c_void,
+        partial_maxima: *mut c_void,
     ) -> i32;
     #[cfg(apxinf_910b4_geglu_quant_vector)]
     pub(in crate::ops::npu910) fn aclrtlaunch_pi05_quantize_rounded_geglu(
@@ -20,6 +59,7 @@ extern "C" {
         codes: *mut c_void,
         scales: *mut c_void,
         rows: u32,
+        partial_maxima: *mut c_void,
     ) -> i32;
     pub(in crate::ops::npu910) fn aclrtlaunch_pi05_vision_fc1_cube(
         blocks: u32,

@@ -9,6 +9,7 @@ constexpr uint32_t kWidth = 4096;
 constexpr uint32_t kTile = 512;
 constexpr uint32_t kRowSlices = 3;
 constexpr uint32_t kDmaTile = kTile * sizeof(bfloat16_t) / 32;
+constexpr uint32_t kFloatBufferPadding = 256;
 
 // Each Vector block owns a contiguous row slice of one tile.
 __aicore__ inline void RunTiledGeglu(GM_ADDR input, GM_ADDR output) {
@@ -20,47 +21,40 @@ __aicore__ inline void RunTiledGeglu(GM_ADDR input, GM_ADDR output) {
     const uint32_t upOffset = (tile * kRows + start) * kTile;
     constexpr uint32_t kGateDelta = kWidth * kRows;
 
-    TPipe pipe;
-    TQue<QuePosition::VECIN, 1> upQueue, gateQueue;
-    TQue<QuePosition::VECOUT, 1> outputQueue;
-    TBuf<TPosition::VECCALC> upBuffer, gateBuffer, scratchBuffer;
-    pipe.InitBuffer(upQueue, 1, count * sizeof(bfloat16_t));
-    pipe.InitBuffer(gateQueue, 1, count * sizeof(bfloat16_t));
-    pipe.InitBuffer(outputQueue, 1, count * sizeof(bfloat16_t));
-    pipe.InitBuffer(upBuffer, count * sizeof(float));
-    pipe.InitBuffer(gateBuffer, count * sizeof(float));
-    pipe.InitBuffer(scratchBuffer, count * sizeof(float));
-
+    constexpr uint32_t kMaxCount = ((kRows + kRowSlices - 1) / kRowSlices) * kTile;
+    constexpr uint32_t kInputBytes = 2 * kMaxCount * sizeof(bfloat16_t);
+    constexpr uint32_t kOperandBytes = 2 * kMaxCount * sizeof(float) + kFloatBufferPadding;
+    static_assert(kInputBytes + kOperandBytes + kMaxCount * sizeof(float) <= 192 * 1024);
+    InitSocState();
+    const LocalTensor<bfloat16_t> inputPair(TPosition::VECIN, 0, 2 * kMaxCount);
+    // The BF16 input is dead after the paired cast. Reuse its UB for writeback.
+    const LocalTensor<bfloat16_t> result(TPosition::VECOUT, 0, kMaxCount);
+    const LocalTensor<float> operandPair(TPosition::VECCALC, kInputBytes, 2 * kMaxCount);
+    LocalTensor<float> scratch(TPosition::VECCALC, kInputBytes + kOperandBytes, kMaxCount);
     GlobalTensor<bfloat16_t> projected, activated;
     projected.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(input));
     activated.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(output));
 
-    auto upIn = upQueue.AllocTensor<bfloat16_t>();
-    auto gateIn = gateQueue.AllocTensor<bfloat16_t>();
-    DataCopy(upIn, projected[upOffset], count);
-    DataCopy(gateIn, projected[upOffset + kGateDelta], count);
-    upQueue.EnQue(upIn);
-    gateQueue.EnQue(gateIn);
-    auto up = upBuffer.Get<float>();
-    auto gate = gateBuffer.Get<float>();
-    auto scratch = scratchBuffer.Get<float>();
-    upIn = upQueue.DeQue<bfloat16_t>();
-    gateIn = gateQueue.DeQue<bfloat16_t>();
-    Cast(up, upIn, RoundMode::CAST_NONE, count);
-    Cast(gate, gateIn, RoundMode::CAST_NONE, count);
-    upQueue.FreeTensor(upIn);
-    gateQueue.FreeTensor(gateIn);
+    const uint16_t burst = rows * kDmaTile;
+    constexpr uint16_t kGateDeltaBlocks = kGateDelta * sizeof(bfloat16_t) / 32;
+    // Each burst reads a complete row slice from one of the two projection planes.
+    DataCopy(inputPair, projected[upOffset],
+             {2, burst, static_cast<uint16_t>(kGateDeltaBlocks - burst), 0});
+    SetFlag<HardEvent::MTE2_V>(0);
+    WaitFlag<HardEvent::MTE2_V>(0);
+    auto up = operandPair;
+    auto gate = up[count];
+    Cast(up, inputPair, RoundMode::CAST_NONE, 2 * count);
 
     ApplyGeglu(up, gate, scratch, count);
 
-    auto result = outputQueue.AllocTensor<bfloat16_t>();
-    Cast(result, up, RoundMode::CAST_RINT, count);
-    outputQueue.EnQue(result);
-    result = outputQueue.DeQue<bfloat16_t>();
+    auto rounded = result;
+    Cast(rounded, up, RoundMode::CAST_RINT, count);
+    SetFlag<HardEvent::V_MTE3>(0);
+    WaitFlag<HardEvent::V_MTE3>(0);
     constexpr uint16_t kOutGap = (kWidth / kTile - 1) * kDmaTile;
-    DataCopy(activated[start * kWidth + tile * kTile], result,
+    DataCopy(activated[start * kWidth + tile * kTile], rounded,
              {static_cast<uint16_t>(rows), kDmaTile, 0, kOutGap});
-    outputQueue.FreeTensor(result);
 }
 }
 

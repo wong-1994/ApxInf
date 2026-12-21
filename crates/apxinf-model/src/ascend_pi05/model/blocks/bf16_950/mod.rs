@@ -2396,6 +2396,7 @@ pub(in crate::ascend_pi05::model) mod backbone {
     impl super::super::Blocks for Bf16Blocks {
         type Prefix = Bf16PrefixKvCache;
         type StepModulation = Bf16StepModulation;
+        type ActionScratch = ();
         fn config(&self) -> &Pi05Config {
             &self.config
         }
@@ -2446,6 +2447,7 @@ pub(in crate::ascend_pi05::model) mod backbone {
             modulation: &Self::StepModulation,
             prefix: &Self::Prefix,
             dt: f32,
+            _scratch: &mut Self::ActionScratch,
         ) -> Result<Tensor> {
             self.denoise_step_with_modulation(state, modulation, prefix, dt)
         }

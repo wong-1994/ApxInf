@@ -196,7 +196,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
     let k_out_ptr = k_out_base + kv_offset_bytes;
     let v_out_ptr = v_out_base + kv_offset_bytes;
 
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if args.semantic == RopeSemantic::SplitQkvBias
         && qkv_dims == [768, 3456]
         && (q_heads, kv_heads, head_dim) == (16, 16, 72)
@@ -209,7 +209,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
         }
     }
 
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     if args.semantic == RopeSemantic::SplitQkvRope
         && args.bias.is_none()
         && dtype == DType::BF16
@@ -354,7 +354,7 @@ pub fn rope(ctx: &AscendNewContext, args: RopeArgs<'_>) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 type QkvRopeLaunch = unsafe extern "C" fn(
     u32,
     crate::runtime::ffi::acl::aclrtStream,
@@ -366,7 +366,7 @@ type QkvRopeLaunch = unsafe extern "C" fn(
     *mut std::ffi::c_void,
 ) -> u32;
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 extern "C" {
     fn aclrtlaunch_apxinf_action_qkv_rope_910b(
         blocks: u32,
@@ -399,7 +399,7 @@ extern "C" {
     ) -> u32;
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 fn try_vision_qkv_bias(ctx: &AscendNewContext, args: &RopeArgs<'_>, bias: &Tensor) -> Result<bool> {
     use crate::runtime::{acl_tensor, ffi::acl};
 

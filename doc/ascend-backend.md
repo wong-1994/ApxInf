@@ -43,7 +43,7 @@ provider. A missing provider is reported explicitly.
 | Cargo feature on `apxinf-model` | Operator implementation | PI0.5 workload |
 | --- | --- | --- |
 | `ascend-910b-bf16` | 910B4-1 packed BF16 kernels | BF16 |
-| `ascend-910b-fusions` | 910B native fusions and ACLNN | BF16 and selective INT8 |
+| `ascend-910b-selective-int8` | 910B native fusions and ACLNN | BF16 and selective INT8 |
 | `ascend-950-bf16` | 950 native fusions and ACLNN | BF16 |
 
 Select one hardware-specific feature when building Ascend support. The same
@@ -52,8 +52,16 @@ feature names apply to the workspace binary and Python bindings.
 The three native PI0.5 builds select independent implementations of
 `Blocks` and `PrepareBlocks` in
 [`model/blocks/`](../crates/apxinf-model/src/ascend_pi05/model/blocks/mod.rs).
-`ascend-910b-bf16` selects `bf16_910b/`, `ascend-910b-fusions` selects
+`ascend-910b-bf16` selects `bf16_910b/`, `ascend-910b-selective-int8` selects
 `selective_int8_910b/`, and `ascend-950-bf16` selects `bf16_950/`.
+
+The backend features are `910b-bf16`, `910b-selective-int8`, and
+`950-bf16`. They build `libapxinf_910b_bf16_kernels.a`,
+`libapxinf_910b_selective_int8_kernels.so`, and
+`libapxinf_950_bf16_kernels.so`, respectively. The Selective INT8
+build also supports the existing BF16 workload for compatibility.
+`model_variant=int8_dynamic` explicitly selects quantized weights and
+projections on that build.
 
 The runner owns buffers, capture, replay and transfers. It asks the model for
 a prepared forward and retains it until the graph is destroyed. Blocks own
@@ -63,13 +71,14 @@ through `backend.rs`. CI runs `python3 scripts/check_ascend_architecture.py`
 to check the feature selection and dependency direction.
 
 The packed 910B BF16 and selective INT8 implementations come from independently
-measured source revisions `87a930c` (round 65) and `0e6b82c` (round 100), respectively. Build them
+measured source revisions `87a930c` (round 65) and `0b1b7c3a` (round 238), respectively. Build them
 separately. The BF16 implementation retains load-time packed weights and
 precomputed modulation. The selective INT8 implementation preserves BF16
 residuals and action inference, with INT8 weights and dynamic activation
-quantization on the original projection set. Round 100 fuses paired language
-gate/up with compact BF16 GeGLU writeback, uses direct Cube projections in the
-vision stack, and packs the action attention value cache for PV. Both fast paths
+quantization on the original projection set. Round 238 adds Cube projections
+and fused attention in the vision stack, fixed scratch reuse in the action
+expert, and staged graph replay that overlaps prefix KV publication with the
+first denoising step for eligible preprocessed patch requests. Both fast paths
 were selected on the Ascend 910B4-1 three-view workload.
 
 On the target host, load the CANN environment and build

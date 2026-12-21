@@ -53,3 +53,6 @@ impl std::fmt::Display for ImageLayout {
         }
     }
 }
+
+
+pub(crate) use apxinf_ascend::l3::graph::{capture_regions, CaptureRegions, CaptureStream, ReplayEvent, RawStream};

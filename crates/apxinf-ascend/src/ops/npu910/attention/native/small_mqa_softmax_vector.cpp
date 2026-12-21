@@ -16,36 +16,38 @@ extern "C" __global__ __aicore__ void padded_small_mqa_scaled_softmax_vector(
     }
 
     constexpr uint32_t pitch = SMALL_MQA_PADDED_KEYS;
-    constexpr uint32_t tileRows = (SMALL_MQA_ROWS + kSharedTileBlocks - 1) / kSharedTileBlocks;
+    static_assert(SMALL_MQA_ROWS % kSharedTileBlocks == 0);
+    constexpr uint32_t tileRows = SMALL_MQA_ROWS / kSharedTileBlocks;
     constexpr uint32_t tileElements = tileRows * pitch;
-    const uint32_t block = GetBlockIdx();
-    const uint32_t first = block * SMALL_MQA_ROWS / kSharedTileBlocks;
-    const uint32_t end = (block + 1) * SMALL_MQA_ROWS / kSharedTileBlocks;
-    const uint32_t count = end - first;
+    const uint32_t offset = GetBlockIdx() * tileElements;
 
     GlobalTensor<bfloat16_t> input, output;
     constexpr uint32_t elements = SMALL_MQA_ROWS * pitch;
     input.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(logits), elements);
     output.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(probs), elements);
 
-    TPipe pipe;
-    TBuf<TPosition::VECCALC> transfer, values, probabilities, work;
-    pipe.InitBuffer(transfer, tileElements * sizeof(bfloat16_t));
-    pipe.InitBuffer(values, tileElements * sizeof(float));
-    pipe.InitBuffer(probabilities, tileElements * sizeof(float));
-    pipe.InitBuffer(work, SMALL_MQA_WORK_BYTES);
+    constexpr uint32_t valuesOffset = tileElements * sizeof(bfloat16_t);
+    constexpr uint32_t probabilitiesOffset = valuesOffset + tileElements * sizeof(float);
+    constexpr uint32_t workOffset = probabilitiesOffset + tileElements * sizeof(float);
+    static_assert(workOffset + SMALL_MQA_WORK_BYTES <= 192 * 1024);
 
     // Each block handles one tile. The input cast finishes before the final
     // cast writes probabilities back into the same BF16 transfer buffer.
-    auto local = transfer.Get<bfloat16_t>();
-    DataCopy(local, input[first * pitch], count * pitch);
+    InitSocState();
+    const LocalTensor<bfloat16_t> local(TPosition::VECCALC, 0, tileElements);
+    const LocalTensor<float> values(TPosition::VECCALC, valuesOffset, tileElements);
+    const LocalTensor<float> probabilities(TPosition::VECCALC, probabilitiesOffset, tileElements);
+    const LocalTensor<uint8_t> work(TPosition::VECCALC, workOffset, SMALL_MQA_WORK_BYTES);
+    DataCopy(local, input[offset], tileElements);
     SetFlag<HardEvent::MTE2_V>(EVENT_ID0);
     WaitFlag<HardEvent::MTE2_V>(EVENT_ID0);
-    ComputeSmallMqaScaledSoftmax<true, pitch>(
-        local, local, values.Get<float>(), probabilities.Get<float>(), work.Get<uint8_t>(), count);
+    ComputeSmallMqaScaledSoftmax<true, pitch, true>(
+        local, local, values, probabilities, work, tileRows);
     SetFlag<HardEvent::V_MTE3>(EVENT_ID0);
     WaitFlag<HardEvent::V_MTE3>(EVENT_ID0);
-    DataCopy(output[first * pitch], local, count * pitch);
+    DataCopy(output[offset], local, tileElements);
+    // Complete the output DMA before the static UB is reused by another task.
+    PipeBarrier<PIPE_ALL>();
 }
 
 #ifndef ASCENDC_CPU_DEBUG

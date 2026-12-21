@@ -134,6 +134,9 @@ extern "C" {
     /// Record an event on a stream.
     pub fn aclrtRecordEvent(event: aclrtEvent, stream: aclrtStream) -> aclError;
 
+    pub fn aclrtStreamWaitEvent(stream: aclrtStream, event: aclrtEvent) -> aclError;
+    pub fn aclrtResetEvent(event: aclrtEvent, stream: aclrtStream) -> aclError;
+
     /// Block the host until an event is recorded.
     pub fn aclrtSynchronizeEvent(event: aclrtEvent) -> aclError;
 

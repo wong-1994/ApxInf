@@ -128,10 +128,11 @@ impl<B: Blocks> Pi05Model<B> {
         }
         let mut state = noise.clone();
         let dt = -config.flow_start_time / config.num_flow_steps as f32;
+        let mut scratch = B::ActionScratch::default();
         for modulation in modulation {
             state = self
                 .blocks
-                .step_with_modulation(&state, modulation, prefix, dt)?;
+                .step_with_modulation(&state, modulation, prefix, dt, &mut scratch)?;
         }
         Ok(state)
     }

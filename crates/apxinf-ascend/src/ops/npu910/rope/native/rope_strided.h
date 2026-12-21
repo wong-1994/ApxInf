@@ -15,13 +15,15 @@ __aicore__ inline void LoadRopeStridedRow(
 template <bool PackValue = false, bool StoreDenseValue = true, bool ClearPackedTail = false>
 __aicore__ inline void RunStridedRope(
     GM_ADDR x, GM_ADDR cos, GM_ADDR sin, GM_ADDR q, GM_ADDR k, GM_ADDR v, uint32_t rows,
-    GM_ADDR packedValue = nullptr) {
+    GM_ADDR packedValue = nullptr, bool clearDenseTail = false) {
     constexpr uint32_t dim = 256, half = dim / 2;
     constexpr uint32_t qHeads = 8, qkHeads = qHeads + 1;
     constexpr uint32_t qDim = qHeads * dim, qkDim = qkHeads * dim, width = qkDim + dim;
     constexpr uint32_t lanes = 64, headStride = dim * sizeof(float) / 32;
     constexpr uint32_t packedRows = 1024, group = 16, tileRows = 8;
     constexpr uint32_t planes = dim / group;
+    constexpr bool copyValueBits = PackValue && !StoreDenseValue;
+    constexpr uint32_t castWidth = copyValueBits ? qkDim : width;
     const BinaryRepeatParams broadcast{1, 1, 1, headStride, headStride, 0};
     const BinaryRepeatParams perHead{1, 1, 1, headStride, headStride, headStride};
     TPipe pipe;
@@ -34,7 +36,7 @@ __aicore__ inline void RunStridedRope(
     if constexpr (ClearPackedTail) {
         pipe.InitBuffer(packedOutput, 2, tileRows * dim * sizeof(bfloat16_t));
     }
-    pipe.InitBuffer(xBuf, width * sizeof(float));
+    pipe.InitBuffer(xBuf, castWidth * sizeof(float));
     pipe.InitBuffer(tablesBuf, 2 * dim * sizeof(float));
     pipe.InitBuffer(cosProductBuf, qkDim * sizeof(float));
     pipe.InitBuffer(sinProductBuf, qkDim * sizeof(float));
@@ -68,9 +70,9 @@ __aicore__ inline void RunStridedRope(
             LoadRopeStridedRow(input, gx, gc, gs, next, width, dim);
         }
         auto in = input.DeQue<bfloat16_t>();
-        Cast(xf, in, RoundMode::CAST_NONE, width);
+        Cast(xf, in, RoundMode::CAST_NONE, castWidth);
         Cast(tables, in[width], RoundMode::CAST_NONE, 2 * dim);
-        input.FreeTensor(in);
+        if constexpr (!copyValueBits) input.FreeTensor(in);
         PipeBarrier<PIPE_V>();
         for (uint32_t i = 0; i < dim; i += lanes) {
             Mul(xc[i], xf[i], tables[i], lanes, qkHeads, broadcast);
@@ -84,7 +86,14 @@ __aicore__ inline void RunStridedRope(
         PipeBarrier<PIPE_V>();
         auto out = output.AllocTensor<bfloat16_t>();
         Cast(out, xc, RoundMode::CAST_RINT, qkDim);
-        Cast(out[qkDim], xf[qkDim], RoundMode::CAST_RINT, dim);
+        if constexpr (copyValueBits) {
+            // The value suffix goes to NZ without any RoPE arithmetic.
+            Copy(out[qkDim].ReinterpretCast<uint16_t>(), in[qkDim].ReinterpretCast<uint16_t>(),
+                 uint64_t{128}, 2, CopyRepeatParams{1, 1, 8, 8});
+            input.FreeTensor(in);
+        } else {
+            Cast(out[qkDim], xf[qkDim], RoundMode::CAST_RINT, dim);
+        }
         if constexpr (ClearPackedTail) {
             if (rowInTile == 0) tile = packedOutput.AllocTensor<uint16_t>();
             PipeBarrier<PIPE_V>();
@@ -124,6 +133,17 @@ __aicore__ inline void RunStridedRope(
             output.EnQue(zeros);
             auto ready = output.DeQue<bfloat16_t>();
             DataCopy(packed[(plane * packedRows + rows) * group], ready, tailElements);
+            // Reuse these zeros for two dense padding rows per plane. Action
+            // RoPE writes rows 951–1000, so leave those rows for the suffix.
+            constexpr uint32_t liveRows = 1001;
+            constexpr uint32_t denseRowsPerPlane = 2;
+            const uint32_t first = liveRows + plane * denseRowsPerPlane;
+            if (clearDenseTail && first < packedRows) {
+                const uint32_t count = (first + denseRowsPerPlane <= packedRows
+                    ? denseRowsPerPlane : packedRows - first) * dim;
+                DataCopy(gk[first * dim], ready, count);
+                DataCopy(gv[first * dim], ready, count);
+            }
             output.FreeTensor(ready);
         }
     }

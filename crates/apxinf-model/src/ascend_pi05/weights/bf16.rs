@@ -179,6 +179,7 @@ impl Bf16Weights {
         Self::from_host_with_recipe(weights, backend, false)
     }
 
+    #[cfg(feature = "ascend-910b-selective-int8")]
     pub fn from_host_selective_int8(weights: &Pi05Weights, backend: &Context) -> Result<Self> {
         Self::from_host_with_recipe(weights, backend, true)
     }
@@ -312,9 +313,11 @@ fn selective_linear(
     ctx: &Context,
     int8: bool,
 ) -> Result<Bf16LinearWeights> {
+    #[cfg(feature = "ascend-910b-selective-int8")]
     if int8 {
-        super::int8_dynamic::from_host_parts(parts, ctx)
-    } else {
-        Bf16LinearWeights::from_host_parts(parts, ctx)
+        return super::int8_dynamic::from_host_parts(parts, ctx);
     }
+    #[cfg(not(feature = "ascend-910b-selective-int8"))]
+    debug_assert!(!int8);
+    Bf16LinearWeights::from_host_parts(parts, ctx)
 }

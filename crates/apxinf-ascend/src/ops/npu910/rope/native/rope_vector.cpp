@@ -2,6 +2,7 @@
 
 using namespace AscendC;
 #include "rope_strided.h"
+#include "action_rope_batch.h"
 
 extern "C" __global__ __aicore__ void fused_qkv_rope_vector(
     GM_ADDR x, GM_ADDR cos, GM_ADDR sin, GM_ADDR q, GM_ADDR k, GM_ADDR v, uint32_t rows) {
@@ -16,13 +17,24 @@ extern "C" __global__ __aicore__ void pi05_action_rope_packed_value(
 
 extern "C" __global__ __aicore__ void pi05_action_rope_nz_value(
     GM_ADDR x, GM_ADDR cos, GM_ADDR sin, GM_ADDR q, GM_ADDR k, GM_ADDR packedValue) {
-    RunStridedRope<true, false>(x, cos, sin, q, k, nullptr, 50, packedValue);
+    constexpr uint32_t blocks = 20;
+    constexpr uint32_t tripleRows = 50 - 2 * blocks;
+    if (GetBlockNum() != blocks) {
+        RunStridedRope<true, false>(x, cos, sin, q, k, nullptr, 50, packedValue);
+        return;
+    }
+    const uint32_t block = GetBlockIdx();
+    if (block < tripleRows) {
+        RunBatchedActionRope<3>(x, cos, sin, q, k, packedValue, block * 3);
+    } else {
+        RunBatchedActionRope<2>(x, cos, sin, q, k, packedValue, block * 2 + tripleRows);
+    }
 }
 
 extern "C" __global__ __aicore__ void pi05_prefix_rope_packed_value(
     GM_ADDR x, GM_ADDR cos, GM_ADDR sin, GM_ADDR q, GM_ADDR k, GM_ADDR v,
-    GM_ADDR packedValue) {
-    RunStridedRope<true, true, true>(x, cos, sin, q, k, v, 951, packedValue);
+    GM_ADDR packedValue, bool clearDenseTail) {
+    RunStridedRope<true, true, true>(x, cos, sin, q, k, v, 951, packedValue, clearDenseTail);
 }
 
 extern "C" __global__ __aicore__ void pi05_pack_prefix_value(
@@ -86,8 +98,9 @@ extern "C" int launch_pi05_pack_prefix_value(void* stream, void* value, void* pa
 
 extern "C" int launch_pi05_prefix_rope_packed_value(
     void* stream, void* x, void* cos, void* sin, void* q, void* k, void* v,
-    void* packedValue, uint32_t blocks) {
-    pi05_prefix_rope_packed_value<<<blocks, nullptr, stream>>>(x, cos, sin, q, k, v, packedValue);
+    void* packedValue, bool clearDenseTail, uint32_t blocks) {
+    pi05_prefix_rope_packed_value<<<blocks, nullptr, stream>>>(
+        x, cos, sin, q, k, v, packedValue, clearDenseTail);
     return 0;
 }
 #endif

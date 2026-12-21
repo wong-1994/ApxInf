@@ -184,14 +184,14 @@ impl Bf16Mqa910b {
     const QUERY: [usize; 4] = [1, 50, 8, 256];
     const KV: [usize; 4] = [1, 1001, 1, 256];
     const ALIGNED_KV: [usize; 4] = [1, 1024, 1, 256];
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     const PREFIX_ROWS: usize = 951;
     const ROWS: usize = Self::QUERY[1] * Self::QUERY[2];
     const KEYS: usize = Self::KV[1];
 
     /// Select the specialized path before graph capture.
     pub fn prepare(ctx: &AscendNewContext) -> Result<Option<Self>> {
-        #[cfg(feature = "action-qkv-rope-910b")]
+        #[cfg(feature = "910b-bf16")]
         {
             ctx.ensure_context();
             if super::super::supports_910b4_1_kernels() {
@@ -213,7 +213,7 @@ impl Bf16Mqa910b {
         value: &Tensor,
         valid_rows: usize,
     ) -> Result<Option<(Tensor, Tensor)>> {
-        #[cfg(feature = "action-qkv-rope-910b")]
+        #[cfg(feature = "910b-bf16")]
         {
             let shape = key.shape().dims();
             if ctx.device_id() == self.device_id
@@ -295,13 +295,13 @@ impl Bf16Mqa910b {
             return Err(Error::Other("BF16 MQA shape/dtype/device mismatch".into()));
         }
 
-        #[cfg(feature = "action-qkv-rope-910b")]
+        #[cfg(feature = "910b-bf16")]
         return self.run_910b(ctx, args);
-        #[cfg(not(feature = "action-qkv-rope-910b"))]
+        #[cfg(not(feature = "910b-bf16"))]
         Err(Error::Other("BF16 MQA requires the 910B kernel feature".into()))
     }
 
-    #[cfg(feature = "action-qkv-rope-910b")]
+    #[cfg(feature = "910b-bf16")]
     fn run_910b(&self, ctx: &AscendNewContext, args: AttentionArgs<'_>) -> Result<()> {
         use super::super::gemm::{gemm, GemmArgs};
         use crate::runtime::ffi::acl;
@@ -343,7 +343,7 @@ impl Bf16Mqa910b {
     }
 }
 
-#[cfg(feature = "action-qkv-rope-910b")]
+#[cfg(feature = "910b-bf16")]
 extern "C" {
     fn aclrtlaunch_apxinf_action_reserve_aligned_kv_910b(
         blocks: u32,

@@ -15,10 +15,33 @@ use crate::vla::{
 
 use crate::ascend_pi05::backend::{
     self, capture, transfers, CapturedGraph, Context, DeviceBuffer, ExecutionSession,
-    ImageLayout as KernelImageLayout, PinnedReplay,
+    ImageLayout as KernelImageLayout, PinnedReplay, RawStream,
 };
 use crate::ascend_pi05::model::{ModelVariant, PreparedForward};
 use crate::ascend_pi05::Pi05Config;
+
+use super::staged_replay::StagedReplay;
+
+enum ReplayPlan {
+    Single(CapturedGraph),
+    Staged(StagedReplay),
+}
+
+impl ReplayPlan {
+    fn stream(&self) -> RawStream {
+        match self {
+            Self::Single(graph) => graph.stream(),
+            Self::Staged(graph) => graph.stream(),
+        }
+    }
+
+    fn replay(&self) -> Result<()> {
+        match self {
+            Self::Single(graph) => graph.replay(),
+            Self::Staged(graph) => graph.replay(),
+        }
+    }
+}
 
 struct EagerInputs {
     patches: Tensor,
@@ -42,7 +65,7 @@ pub struct Pi05PreparedInference {
     model: ModelVariant,
     inputs: EagerInputs,
     normal_generator: RefCell<Box<dyn NormalGenerator>>,
-    captured_graph: Option<CapturedGraph>,
+    captured_graph: Option<ReplayPlan>,
     pinned_replay: Option<RefCell<PinnedReplay>>,
     prepared_forward: Option<PreparedForward>,
     /// Output tensor from the capture run. After graph replay, this tensor's
@@ -102,9 +125,10 @@ impl Pi05PreparedInference {
             )?
             .expect("provided latent");
             backend::reset_diagnostics();
-            let actions = staging.borrow_mut().run(
+            let actions = staging.borrow_mut().run_on(
                 &self.backend,
-                graph,
+                graph.stream(),
+                || graph.replay(),
                 (&patches, &self.inputs.patches),
                 (&noise, &self.inputs.noise),
                 (&request.observation.token_ids, &self.inputs.token_ids),
@@ -455,9 +479,30 @@ impl Pi05ModelRunner {
 
         let capture_start = std::time::Instant::now();
         let prepared_forward = self.model.prepare_forward()?;
-        let (captured_graph, output) = capture(&self.backend, &inputs.session, || {
-            prepared_forward.infer(&inputs.patches, &inputs.token_ids, spec.token_count, &inputs.noise)
-        })?;
+        let capture_single = || {
+            capture(&self.backend, &inputs.session, || {
+                prepared_forward.infer(&inputs.patches, &inputs.token_ids, spec.token_count, &inputs.noise)
+            })
+            .map(|(graph, output)| (ReplayPlan::Single(graph), output))
+        };
+        let staged = if raw_rgb {
+            None
+        } else {
+            match StagedReplay::capture(
+                &self.model, &self.backend, &inputs.session,
+                &inputs.patches, &inputs.token_ids, spec.token_count, &inputs.noise,
+            ) {
+                Ok(staged) => staged.map(|(graph, output)| (ReplayPlan::Staged(graph), output)),
+                Err(error) => {
+                    eprintln!("[apxinf] PI0.5 staged graph capture failed: {error}");
+                    None
+                }
+            }
+        };
+        let (captured_graph, output) = match staged {
+            Some(replay) => replay,
+            None => capture_single()?,
+        };
         let capture_elapsed = capture_start.elapsed();
         let pinned_replay = if PinnedReplay::supported() && !raw_rgb && output.dtype() == DType::BF16 {
             PinnedReplay::new(

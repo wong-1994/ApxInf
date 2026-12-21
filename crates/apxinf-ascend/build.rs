@@ -4,11 +4,15 @@ use std::process::{Command, Stdio};
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_action_input_norm)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_action_euler)");
+    println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_overlap_qkv)");
+    println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_action_attention_output)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_action_gate_up)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_action_down)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_adarms_gate_vector)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_small_mqa_softmax_vector)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_small_mqa_qk)");
+    println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_small_mqa_pv)");
+    println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_language_down)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_geglu_quant_vector)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_geglu_vector)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_rope_vector)");
@@ -18,10 +22,12 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_add_rounded_rms_norm_vector)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_add_layer_norm)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_qkv_cube)");
+    println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_out_cube)");
+    println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_attention)");
     println!("cargo:rustc-check-cfg=cfg(apxinf_910b4_vision_qkv_bias_vector)");
-    let packed_bf16 = std::env::var_os("CARGO_FEATURE_ACTION_QKV_ROPE_910B").is_some();
-    let int8 = std::env::var_os("CARGO_FEATURE_910B_FUSIONS").is_some();
-    let fused_950 = std::env::var_os("CARGO_FEATURE_950_FUSIONS").is_some();
+    let packed_bf16 = std::env::var_os("CARGO_FEATURE_910B_BF16").is_some();
+    let int8 = std::env::var_os("CARGO_FEATURE_910B_SELECTIVE_INT8").is_some();
+    let fused_950 = std::env::var_os("CARGO_FEATURE_950_BF16").is_some();
     assert!(usize::from(packed_bf16) + usize::from(int8) + usize::from(fused_950) <= 1,
         "select one Ascend native operator build");
     if !(packed_bf16 || int8 || fused_950) {
@@ -112,12 +118,16 @@ fn build_fusions(cann_root: &str, source: &str, fused_950: bool) {
     );
     let lib = output.join("lib");
     println!("cargo:rustc-link-search=native={}", lib.display());
-    println!("cargo:rustc-link-lib={}", if fused_950 { "apxinf_950_fusions" } else { "apxinf_910b_fusions" });
+    println!("cargo:rustc-link-lib={}", if fused_950 { "apxinf_950_bf16_kernels" } else { "apxinf_910b_selective_int8_kernels" });
     if soc_lower == "ascend910b4" {
         println!("cargo:rustc-cfg=apxinf_910b4_action_input_norm");
         println!("cargo:rustc-link-lib=static=apxinf_910b_action_input_norm");
         println!("cargo:rustc-cfg=apxinf_910b4_action_euler");
         println!("cargo:rustc-link-lib=static=apxinf_910b_action_euler");
+        println!("cargo:rustc-cfg=apxinf_910b4_overlap_qkv");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_overlap_qkv");
+        println!("cargo:rustc-cfg=apxinf_910b4_action_attention_output");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_action_attention_output");
         println!("cargo:rustc-cfg=apxinf_910b4_action_gate_up");
         println!("cargo:rustc-link-lib=static=apxinf_910b_action_gate_up");
         println!("cargo:rustc-cfg=apxinf_910b4_action_down");
@@ -129,8 +139,12 @@ fn build_fusions(cann_root: &str, source: &str, fused_950: bool) {
         println!("cargo:rustc-link-lib=static=apxinf_910b_small_mqa_softmax_vector");
         println!("cargo:rustc-cfg=apxinf_910b4_small_mqa_qk");
         println!("cargo:rustc-link-lib=static=apxinf_910b_small_mqa_qk");
+        println!("cargo:rustc-cfg=apxinf_910b4_small_mqa_pv");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_small_mqa_pv");
         println!("cargo:rustc-cfg=apxinf_910b4_geglu_quant_vector");
         println!("cargo:rustc-link-lib=static=apxinf_910b_geglu_quant_vector");
+        println!("cargo:rustc-cfg=apxinf_910b4_language_down");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_language_down");
         println!("cargo:rustc-link-lib=static=apxinf_910b_language_gate_up_geglu");
         println!("cargo:rustc-link-lib=static=apxinf_910b_rounded_geglu_quant");
         println!("cargo:rustc-cfg=apxinf_910b4_geglu_vector");
@@ -141,6 +155,7 @@ fn build_fusions(cann_root: &str, source: &str, fused_950: bool) {
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_gelu_quant");
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_gelu_quant_padded");
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_fc1_cube");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_vision_fc2");
         println!("cargo:rustc-cfg=apxinf_910b4_language_dynamic_quant");
         println!("cargo:rustc-link-lib=static=apxinf_910b_language_dynamic_quant");
         println!("cargo:rustc-cfg=apxinf_910b4_add_rms_dynamic_quant_vector");
@@ -151,6 +166,10 @@ fn build_fusions(cann_root: &str, source: &str, fused_950: bool) {
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_add_layer_norm");
         println!("cargo:rustc-cfg=apxinf_910b4_vision_qkv_cube");
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_qkv_cube");
+        println!("cargo:rustc-cfg=apxinf_910b4_vision_out_cube");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_vision_out_cube");
+        println!("cargo:rustc-cfg=apxinf_910b4_vision_attention");
+        println!("cargo:rustc-link-lib=static=apxinf_910b_vision_attention");
         println!("cargo:rustc-cfg=apxinf_910b4_vision_qkv_bias_vector");
         println!("cargo:rustc-link-lib=static=apxinf_910b_vision_qkv_bias_vector");
         println!("cargo:rustc-link-lib=dylib=ascend_dump");
@@ -210,7 +229,7 @@ fn build_packed_bf16(source: &str) {
 
     println!("cargo:rerun-if-env-changed=CXX");
     println!("cargo:rustc-link-search=native={}", build_dir.join("lib").display());
-    println!("cargo:rustc-link-lib=static=apxinf_ascend_kernels");
+    println!("cargo:rustc-link-lib=static=apxinf_910b_bf16_kernels");
     for library in ["runtime", "profapi", "unified_dlog", "mmpa", "c_sec"] {
         println!("cargo:rustc-link-lib=dylib={library}");
     }

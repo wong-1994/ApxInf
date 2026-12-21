@@ -15,6 +15,9 @@ The demo covers native QKV/RoPE, AdaRMS, gate/residual and single-output GeGLU
 fusions, physical transposed/NZ weight caches, BF16 and selective INT8 loading.
 The current performance/profiling demonstration uses **BF16 only**.
 
+For current builds, use the [dedicated Ascend feature names](ascend-backend.md#pi05-builds).
+The commands below record the original demo revision.
+
 ## Build
 
 ```bash

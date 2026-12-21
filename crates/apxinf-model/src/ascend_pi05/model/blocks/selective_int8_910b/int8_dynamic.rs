@@ -91,7 +91,7 @@ pub(super) fn code_gemm_args<'a>(
     Ok(gemm)
 }
 
-#[cfg(feature = "ascend-910b-fusions")]
+#[cfg(feature = "ascend-910b-selective-int8")]
 pub(super) fn wide_mlp_width(
     input: &Tensor,
     gate_up: &Bf16LinearWeights,
@@ -117,7 +117,7 @@ pub(super) fn wide_mlp_width(
     Some(down_width)
 }
 
-#[cfg(feature = "ascend-910b-fusions")]
+#[cfg(feature = "ascend-910b-selective-int8")]
 pub(super) fn project_wide_mlp_down(
     ctx: &Context,
     policy: &L3Policies,

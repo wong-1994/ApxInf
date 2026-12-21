@@ -319,7 +319,7 @@ pub fn layer_norm(ctx: &AscendNewContext, args: LayerNormArgs<'_>) -> Result<()>
 /// Adaptive RMS norm: split norm_style into scale + shift, then
 /// `normalized = rms_norm(input) * scale + shift`.
 pub fn adaptive_rms_norm(ctx: &AscendNewContext, args: AdaptiveRmsNormArgs<'_>) -> Result<()> {
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if super::super::fusions::try_adarms(ctx, args.input, args.norm_style, args.normalized, args.eps)? { return Ok(()); }
 
     let stream = ctx.raw_stream();
@@ -604,7 +604,7 @@ pub fn bias_residual_rms_norm(ctx: &AscendNewContext, args: BiasResidualRmsNormA
 
 /// Fuse bias-free Add and RMSNorm, preserving the BF16 residual rounding
 /// between them. Returns the residual sum and the normalized output.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn try_add_rounded_rms_norm(
     ctx: &AscendNewContext,
     input: &Tensor,
@@ -633,7 +633,7 @@ pub fn try_add_rounded_rms_norm(
 }
 
 /// BF16 residual and per-row W8A8 activations for the next projection.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub struct AddRmsDynamicQuantOutput {
     pub hidden: Tensor,
     pub codes: Tensor,
@@ -641,7 +641,7 @@ pub struct AddRmsDynamicQuantOutput {
 }
 
 /// Fuse bias-free AddRmsNorm and no-smooth DynamicQuant on the measured 910B4 geometry.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn try_add_rms_dynamic_quant(
     ctx: &AscendNewContext,
     input: &Tensor,
@@ -675,7 +675,7 @@ pub fn try_add_rms_dynamic_quant(
 
 /// Bias + residual + Layer norm.
 pub fn bias_residual_layer_norm(ctx: &AscendNewContext, args: BiasResidualLayerNormArgs<'_>) -> Result<()> {
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if args.input.dtype() == DType::BF16 {
         #[cfg(apxinf_910b4_vision_add_layer_norm)]
         if super::super::fusions::try_vision_add_layer_norm(ctx, &args)? {
@@ -693,7 +693,7 @@ pub fn bias_residual_layer_norm(ctx: &AscendNewContext, args: BiasResidualLayerN
 
 /// AdaGate residual: `hidden = input * gate_style[2*cols:3*cols] + residual`.
 pub fn ada_gate_residual(ctx: &AscendNewContext, args: AdaGateResidualArgs<'_>) -> Result<()> {
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if super::super::fusions::try_gate(ctx, args.input, args.gate_style, args.residual, args.hidden)? { return Ok(()); }
 
     let stream = ctx.raw_stream();
@@ -760,7 +760,7 @@ pub fn ada_gate_residual_rms_norm(
 ) -> Result<()> {
     // iter_4: one fused launch for both steps when the shapes are in contract. The fused kernel
     // writes `hidden` as well, so the two-kernel path below stays as the fallback.
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if super::super::fusions::try_adarms_gate(
         ctx,
         args.input,
@@ -945,7 +945,7 @@ pub fn add_layer_norm(ctx: &AscendNewContext, mut args: AddLayerNormArgs<'_>) ->
     .map_err(|e| Error::Other(format!("add_layer_norm: {e}")))
 }
 
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 fn add_layer_norm_910b(ctx: &AscendNewContext, args: BiasResidualLayerNormArgs<'_>) -> Result<()> {
     let dtype = args.input.dtype();
     let dims = args.input.shape().dims();

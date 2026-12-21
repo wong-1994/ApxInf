@@ -18,7 +18,7 @@ extern "C" {
 
 // ── Process-stable fusion switches ─────────────────────────────────────
 //
-// The `910b-fusions` feature opts into the native path.
+// The `910b-selective-int8` feature opts into the native path.
 // `APXINF_910B_NONGEMM` overrides the default for all candidates, and an
 // individual `APXINF_910B_*` variable set to "0" disables that candidate.
 const QKV_BIAS_V2_MIN_ROWS: usize = 768;
@@ -50,16 +50,22 @@ fn flags() -> &'static std::collections::HashMap<&'static str, Option<bool>> {
         for (key, var) in [
             ("action_input_norm", "APXINF_910B_ACTION_INPUT_NORM"),
             ("action_euler", "APXINF_910B_ACTION_EULER"),
+            ("overlap_qkv", "APXINF_910B_OVERLAP_QKV"),
+            ("action_attention_output", "APXINF_910B_ACTION_ATTENTION_OUTPUT"),
             ("action_gate_up", "APXINF_910B_ACTION_GATE_UP"),
             ("action_down_split_k", "APXINF_910B_ACTION_DOWN_SPLIT_K"),
             ("small_mqa", "APXINF_910B_SMALL_MQA"),
             ("small_mqa_qk", "APXINF_910B_SMALL_MQA_QK"),
+            ("small_mqa_pv", "APXINF_910B_SMALL_MQA_PV"),
             ("small_mqa_packed_value", "APXINF_910B_SMALL_MQA_PACKED_VALUE"),
             ("v_qkv_bias", "APXINF_910B_V_QKV_BIAS"),
             ("v_qkv_cube", "APXINF_910B_V_QKV_CUBE"),
+            ("v_out_cube", "APXINF_910B_V_OUT_CUBE"),
+            ("v_attention", "APXINF_910B_V_ATTENTION"),
             ("v_ffn_fuse", "APXINF_910B_V_FFN_FUSE"),
             ("v_fc1_addmm", "APXINF_910B_V_FC1_ADDMM"),
             ("v_fc1_cube", "APXINF_910B_V_FC1_CUBE"),
+            ("v_fc2", "APXINF_910B_V_FC2"),
             ("v_add_layer_norm", "APXINF_910B_V_ADD_LAYER_NORM"),
             ("v_gelu_dynamic_quant", "APXINF_910B_V_GELU_DYNAMIC_QUANT"),
             ("v_ffn_padded", "APXINF_910B_V_FFN_PADDED"),
@@ -72,6 +78,7 @@ fn flags() -> &'static std::collections::HashMap<&'static str, Option<bool>> {
             ("l_geglu_v2", "APXINF_910B_L_GEGLU_V2"),
             ("l_geglu_dynamic_quant", "APXINF_910B_L_GEGLU_DYNAMIC_QUANT"),
             ("l_geglu_paired", "APXINF_910B_L_GEGLU_PAIRED"),
+            ("l_down", "APXINF_910B_L_DOWN"),
             ("l_add_rms_dynamic_quant", "APXINF_910B_L_ADD_RMS_DYNAMIC_QUANT"),
             ("l_add_rounded_rms_norm", "APXINF_910B_L_ADD_ROUNDED_RMS_NORM"),
             ("narrow_geglu_v2", "APXINF_910B_NARROW_GEGLU_V2"),
@@ -278,9 +285,35 @@ pub fn try_action_down_gate(
     style: &Tensor,
     eps: f32,
 ) -> Result<Option<(Tensor, Tensor)>> {
+    try_action_down_gate_with_scratch(
+        ctx, activation, weight, version, residual, gate, style, eps, None,
+    )
+}
+
+/// Caller-owned output buffers for successive ordered action down launches.
+#[derive(Default)]
+pub struct ActionDownScratch {
+    #[cfg(apxinf_910b4_action_down)]
+    outputs: Option<(Tensor, Tensor)>,
+}
+
+/// With scratch, the returned tensors share its storage. Order all consumers
+/// before the next call that writes the same scratch buffers.
+#[allow(clippy::too_many_arguments)]
+pub fn try_action_down_gate_with_scratch(
+    ctx: &AscendNewContext,
+    activation: &Tensor,
+    weight: &Tensor,
+    version: super::gemm::WeightVersion,
+    residual: &Tensor,
+    gate: &Tensor,
+    style: &Tensor,
+    eps: f32,
+    scratch: Option<&mut ActionDownScratch>,
+) -> Result<Option<(Tensor, Tensor)>> {
     #[cfg(not(apxinf_910b4_action_down))]
     {
-        let _ = (ctx, activation, weight, version, residual, gate, style, eps);
+        let _ = (ctx, activation, weight, version, residual, gate, style, eps, scratch);
         Ok(None)
     }
     #[cfg(apxinf_910b4_action_down)]
@@ -299,9 +332,27 @@ pub fn try_action_down_gate(
         {
             return Ok(None);
         }
-        let packed = super::gemm::nz_bf16_weight(ctx, weight, version)?;
-        let hidden = ctx.allocate_output(residual.shape().clone(), DType::BF16)?;
-        let normalized = ctx.allocate_output(residual.shape().clone(), DType::BF16)?;
+        let packed = super::gemm::pack_bf16_l0b_weight(ctx, weight, version, 128)?;
+        let allocate = || -> Result<(Tensor, Tensor)> {
+            Ok((
+                ctx.allocate_output(residual.shape().clone(), DType::BF16)?,
+                ctx.allocate_output(residual.shape().clone(), DType::BF16)?,
+            ))
+        };
+        let (hidden, normalized) = if let Some(scratch) = scratch {
+            let outputs = match &mut scratch.outputs {
+                Some(outputs) if outputs.0.device() == residual.device() => outputs,
+                slot => slot.insert(allocate()?),
+            };
+            super::gemm::validate_bindings(
+                ctx,
+                &[activation, &packed, residual, gate, style],
+                &[&outputs.0, &outputs.1],
+            )?;
+            outputs.clone()
+        } else {
+            allocate()?
+        };
         let (a, b, r, g, s, h, n) = (
             ptr(activation)?, ptr(&packed)?, ptr(residual)?, ptr(gate)?, ptr(style)?,
             ptr(&hidden)?, ptr(&normalized)?,
@@ -554,7 +605,7 @@ pub(super) fn enqueue_rope_with_packed_action_value(
             suffix(a.k, row_bytes)?,
             dense_value,
             suffix(packed_value, nz_row_bytes)?,
-            vector_blocks(ctx, 17)?,
+            vector_blocks(ctx, if store_dense_value { 17 } else { 20 })?,
         )
     })
 }
@@ -567,6 +618,8 @@ pub(super) fn enqueue_rope_with_packed_prefix_value(
     cos: usize,
     sin: usize,
 ) -> Result<()> {
+    let padded_shape = [super::attention::SMALL_MQA_PADDED_KEYS, 256];
+    let clear_dense_tail = a.k.shape().dims() == padded_shape && a.v.shape().dims() == padded_shape;
     status(unsafe {
         launch_pi05_prefix_rope_packed_value(
             ctx.raw_stream(),
@@ -577,6 +630,7 @@ pub(super) fn enqueue_rope_with_packed_prefix_value(
             ptr(a.k)?,
             ptr(a.v)?,
             ptr(packed_value)?,
+            clear_dense_tail,
             vector_blocks(ctx, 40)?,
         )
     })
@@ -762,7 +816,7 @@ pub(super) fn try_action_geglu(
     args: &super::gemm::GemmArgs<'_>,
     activated: &mut Tensor,
 ) -> Result<ActionGeglu> {
-    use super::gemm::{GemmImpl, GemmQuantization, nz_bf16_weight, validate_bindings};
+    use super::gemm::{GemmImpl, GemmQuantization, pack_bf16_l0b_weight, validate_bindings};
 
     let Some(version) = args.weight_version else {
         return Ok(ActionGeglu::Unavailable);
@@ -781,7 +835,7 @@ pub(super) fn try_action_geglu(
         return Ok(ActionGeglu::Unavailable);
     }
     validate_bindings(ctx, &[args.a, args.b], &[args.out])?;
-    let packed = nz_bf16_weight(ctx, args.b, version)?;
+    let packed = pack_bf16_l0b_weight(ctx, args.b, version, 256)?;
     #[cfg(apxinf_910b4_geglu_vector)]
     let tile_major = fusion_flag("narrow_geglu_v2", true) && vector_blocks(ctx, 24)? == 24;
     #[cfg(not(apxinf_910b4_geglu_vector))]
@@ -896,12 +950,112 @@ pub(super) fn enqueue_geglu_dynamic_quant(
     })
 }
 
-/// The caller has validated the fixed [951, 32768] projection and paired NZ bindings.
+/// The caller has validated a W8A8 GEMM with an immutable NZ weight.
+#[cfg(apxinf_910b4_language_down)]
+pub(super) fn try_language_down(
+    ctx: &AscendNewContext,
+    gemm: &super::gemm::GemmArgs<'_>,
+    weight: &Tensor,
+    rows: &Tensor,
+    channels: &Tensor,
+) -> Result<bool> {
+    const BLOCKS: u32 = 20;
+    if !fusion_flag("l_down", true)
+        || gemm.a.shape().dims() != [951, 16384]
+        || gemm.out.shape().dims() != [951, 2048]
+        || gemm.out.dtype() != DType::BF16
+        || gemm.policy.workspace_limit < w8a8_down_slot_bytes(BLOCKS) as usize
+    {
+        return Ok(false);
+    }
+    try_w8a8_down(
+        ctx,
+        [gemm.a, weight, rows, channels, gemm.out],
+        BLOCKS,
+        aclrtlaunch_pi05_language_down,
+    )
+}
+
+/// The caller has validated the padded FC2 geometry and packed its weight to NZ.
+#[cfg(apxinf_910b4_vision_gelu_quant)]
+pub(super) fn try_vision_fc2(
+    ctx: &AscendNewContext,
+    input: &Tensor,
+    weight: &Tensor,
+    rows: &Tensor,
+    channels: &Tensor,
+    output: &Tensor,
+) -> Result<bool> {
+    if !fusion_flag("v_fc2", true) {
+        return Ok(false);
+    }
+    try_w8a8_down(
+        ctx,
+        [input, weight, rows, channels, output],
+        18,
+        aclrtlaunch_pi05_vision_fc2,
+    )
+}
+
+#[cfg(any(apxinf_910b4_language_down, apxinf_910b4_vision_gelu_quant))]
+const fn w8a8_down_slot_bytes(blocks: u32) -> u64 {
+    // Two INT32 tiles per block, as in native/910b/w8a8_down.h.
+    blocks as u64 * 2 * 192 * 128 * size_of::<i32>() as u64
+}
+
+#[cfg(any(apxinf_910b4_language_down, apxinf_910b4_vision_gelu_quant))]
+fn try_w8a8_down(
+    ctx: &AscendNewContext,
+    bindings: [&Tensor; 5],
+    blocks: u32,
+    launch: unsafe extern "C" fn(
+        blocks: u32,
+        stream: *mut c_void,
+        input: *mut c_void,
+        weight: *mut c_void,
+        row_scales: *mut c_void,
+        channel_scales: *mut c_void,
+        slots: *mut c_void,
+        output: *mut c_void,
+    ) -> i32,
+) -> Result<bool> {
+    let pool = crate::runtime::current_workspace_pool();
+    if pool.is_null() || !is_910b4() || vector_blocks(ctx, 2 * blocks)? != 2 * blocks {
+        return Ok(false);
+    }
+    let [input, weight, rows, channels, out] = bindings;
+    let [input, weight, rows, channels, out] =
+        [ptr(input)?, ptr(weight)?, ptr(rows)?, ptr(channels)?, ptr(out)?];
+    if [input, weight, rows, channels, out]
+        .iter()
+        .any(|&address| (address as usize) % 32 != 0)
+    {
+        return Ok(false);
+    }
+
+    // All slot accesses are ordered on the session stream. Keep overflow
+    // allocations alive for the session or captured graph.
+    let pool = unsafe { &*pool };
+    let slot_bytes = w8a8_down_slot_bytes(blocks);
+    let (slots, overflow) = pool.alloc(slot_bytes).map_err(Error::Other)?;
+    if overflow {
+        pool.register_overflow(slots, crate::runtime::capture_active());
+    }
+    let result = status(unsafe {
+        launch(blocks, ctx.raw_stream(), input, weight, rows, channels, slots, out)
+    });
+    if !overflow {
+        pool.rewind(slot_bytes);
+    }
+    result.map(|()| true)
+}
+
+/// The caller has validated the fixed [951, 32768] projection and the paired channel scales.
 #[cfg(apxinf_910b4_geglu_quant_vector)]
 pub(super) fn try_language_gate_up_geglu(
     ctx: &AscendNewContext,
     gemm: &super::gemm::GemmArgs<'_>,
-    weight: &Tensor,
+    version: super::gemm::WeightVersion,
     channels: &Tensor,
     codes: &mut Tensor,
     scales: &mut Tensor,
@@ -912,34 +1066,51 @@ pub(super) fn try_language_gate_up_geglu(
     const CUBE_BLOCKS: u32 = 20;
     const VECTOR_BLOCKS: u32 = 2 * CUBE_BLOCKS;
     const ACTIVATED_BYTES: usize = ROWS as usize * 16384 * size_of::<u16>();
-    const SLOT_BYTES: usize = CUBE_BLOCKS as usize * 2 * 256 * 128 * size_of::<i32>();
-    const _: () = assert!(SLOT_BYTES <= ACTIVATED_BYTES && ACTIVATED_BYTES % 32 == 0);
+    // Reserve capacity for four 256-row slots per Cube. The mixed kernel
+    // uses 192 rows per slot, leaving room to shift the accumulator ring.
+    const SLOT_COUNT: usize = 4;
+    const SLOT_BYTES: usize = CUBE_BLOCKS as usize * SLOT_COUNT * 256 * 128 * size_of::<i32>();
+    const SLOT_USED_BYTES: usize = CUBE_BLOCKS as usize * SLOT_COUNT * 192 * 128 * size_of::<i32>();
+    const SLOT_OFFSET: usize = 32 * 1024;
+    // Match the quantizer row groups in native/910b/language_geglu_layout.h.
+    const PARTIAL_BYTES: usize = (16384 / 64) * (VECTOR_BLOCKS as usize * 24) * size_of::<f32>();
+    const _: () = assert!(
+        SLOT_BYTES + PARTIAL_BYTES <= ACTIVATED_BYTES
+            && SLOT_OFFSET + SLOT_USED_BYTES <= SLOT_BYTES
+            && ACTIVATED_BYTES % 32 == 0
+            && SLOT_BYTES % 32 == 0
+            && SLOT_OFFSET % 32 == 0
+    );
 
     let GemmQuantization::W8A8 { row_scales, .. } = gemm.quantization else {
         return Ok(false);
     };
-    let [input, weight, rows, channels, staging, codes, scales] = [
-        ptr(gemm.a)?, ptr(weight)?, ptr(row_scales)?, ptr(channels)?,
+    let [input, rows, channels, staging, codes, scales] = [
+        ptr(gemm.a)?, ptr(row_scales)?, ptr(channels)?,
         ptr(gemm.out)?, ptr(codes)?, ptr(scales)?,
     ];
     if vector_blocks(ctx, VECTOR_BLOCKS)? != VECTOR_BLOCKS
-        || [input, weight, rows, channels, staging, codes, scales]
+        || [input, rows, channels, staging, codes, scales]
             .iter().any(|&address| (address as usize) % 32 != 0)
     {
         return Ok(false);
     }
-    // Compact BF16 activations occupy the first half of the stage. Put the
-    // two INT32 slots per Cube block in the disjoint second half.
-    let slots = (staging as usize + ACTIVATED_BYTES) as *mut c_void;
+    // Place compact BF16 activations, per-Cube INT32 slots and FP32 partial
+    // maxima in three disjoint regions of the existing staging allocation.
+    let slot_region = staging as usize + ACTIVATED_BYTES;
+    let slots = (slot_region + SLOT_OFFSET) as *mut c_void;
+    let partial_maxima = (slot_region + SLOT_BYTES) as *mut c_void;
+    let weight = super::gemm::pack_language_gate_up_weight(ctx, gemm.b, version)?;
+    let weight = ptr(&weight)?;
     let stream = ctx.raw_stream();
     status(unsafe {
         aclrtlaunch_pi05_language_gate_up_geglu(
-            CUBE_BLOCKS, stream, input, weight, rows, channels, slots, staging,
+            CUBE_BLOCKS, stream, input, weight, rows, channels, slots, staging, partial_maxima,
         )
     })?;
     status(unsafe {
         aclrtlaunch_pi05_quantize_rounded_geglu(
-            VECTOR_BLOCKS, stream, staging, codes, scales, ROWS,
+            VECTOR_BLOCKS, stream, staging, codes, scales, ROWS, partial_maxima,
         )
     })?;
     Ok(true)
@@ -1136,17 +1307,52 @@ pub(super) fn try_padded_small_mqa_qk(
     query: &Tensor,
     key: &Tensor,
     logits: &mut Tensor,
+    overlaps_prefix: bool,
 ) -> Result<bool> {
     #[cfg(apxinf_910b4_small_mqa_qk)]
     if is_910b4() && fusion_flag("small_mqa_qk", true) {
+        // Early action shares Cube capacity with the prefix continuation.
+        let blocks = if overlaps_prefix { 10 } else { 20 };
         status(unsafe {
             aclrtlaunch_pi05_padded_small_mqa_qk(
-                20, ctx.raw_stream(), ptr(query)?, ptr(key)?, ptr(logits)?,
+                blocks, ctx.raw_stream(), ptr(query)?, ptr(key)?, ptr(logits)?,
             )
         })?;
         return Ok(true);
     }
-    let _ = (ctx, query, key, logits);
+    let _ = (ctx, query, key, logits, overlaps_prefix);
+    Ok(false)
+}
+
+/// Consume the validated padded probabilities and an NZ value cache.
+pub(super) fn try_padded_small_mqa_pv(
+    ctx: &AscendNewContext,
+    probabilities: &Tensor,
+    packed_value: &Tensor,
+    output: &mut Tensor,
+    overlaps_prefix: bool,
+) -> Result<bool> {
+    #[cfg(apxinf_910b4_small_mqa_pv)]
+    if is_910b4() && fusion_flag("small_mqa_pv", true) {
+        let probabilities = ptr(probabilities)?;
+        let packed_value = ptr(packed_value)?;
+        let output = ptr(output)?;
+        if [probabilities, packed_value, output]
+            .iter()
+            .all(|&ptr| (ptr as usize) % 32 == 0)
+        {
+            // The early action graph shares Cube capacity with the prefix continuation.
+            // Its wider groups also halve duplicated probability reads across output columns.
+            let blocks = if overlaps_prefix { 10 } else { 16 };
+            status(unsafe {
+                aclrtlaunch_pi05_padded_small_mqa_pv(
+                    blocks, ctx.raw_stream(), probabilities, packed_value, output,
+                )
+            })?;
+            return Ok(true);
+        }
+    }
+    let _ = (ctx, probabilities, packed_value, output, overlaps_prefix);
     Ok(false)
 }
 
@@ -1240,6 +1446,227 @@ fn geglu_blocks(ctx: &AscendNewContext, rows: usize, cols: usize) -> Result<u32>
     // one's drain. Above aiv*2 units the cap takes over and behaviour is unchanged (the LLM
     // shape, 1902 units, still gets all 56 cores).
     Ok((units / 2).max(1).min(aiv))
+}
+
+/// Reusable storage for native three-view vision attention.
+#[derive(Default)]
+pub struct VisionAttentionScratch {
+    #[cfg(apxinf_910b4_vision_attention)]
+    buffers: Option<VisionAttentionBuffers>,
+}
+
+#[cfg(apxinf_910b4_vision_attention)]
+struct VisionAttentionBuffers {
+    scores: Tensor,
+    probabilities: Tensor,
+    output: Tensor,
+}
+
+/// Unmasked vision attention for three independent 256-token views.
+pub fn try_vision_attention(
+    ctx: &AscendNewContext,
+    qkv: [&Tensor; 3],
+    policy: &super::attention::AttentionPolicy,
+    scratch: &mut VisionAttentionScratch,
+) -> Result<Option<Tensor>> {
+    #[cfg(apxinf_910b4_vision_attention)]
+    {
+        use apxinf_core::Shape;
+
+        const BLOCKS: usize = 20;
+        const TILE_SLOTS: usize = 2;
+        const TILE_ROWS: usize = 128;
+        const VIEW_TOKENS: usize = 256;
+        const BSND: [usize; 3] = [3 * VIEW_TOKENS, 16, 72];
+        const WORKSPACE: usize = BLOCKS * TILE_SLOTS * TILE_ROWS * VIEW_TOKENS * (4 + 2);
+        if !is_910b4()
+            || !fusion_flag("v_attention", true)
+            || policy.workspace_limit < WORKSPACE
+            || policy.deterministic
+            || !supported(ctx, &qkv)
+            || qkv.iter().any(|tensor| tensor.shape().dims() != BSND)
+        {
+            return Ok(None);
+        }
+        let [q, k, v] = [ptr(qkv[0])?, ptr(qkv[1])?, ptr(qkv[2])?];
+        if [q, k, v].iter().any(|&address| address as usize % 32 != 0) {
+            return Ok(None);
+        }
+        let buffers = match &mut scratch.buffers {
+            Some(buffers) => buffers,
+            None => {
+                let tiles = Shape::new(vec![BLOCKS, TILE_SLOTS, TILE_ROWS, VIEW_TOKENS]);
+                scratch.buffers.insert(VisionAttentionBuffers {
+                    scores: ctx.allocate_output(tiles.clone(), DType::F32)?,
+                    probabilities: ctx.allocate_output(tiles, DType::BF16)?,
+                    output: ctx.allocate_output(Shape::new(BSND.to_vec()), DType::BF16)?,
+                })
+            }
+        };
+        super::gemm::validate_bindings(
+            ctx,
+            &qkv,
+            &[&buffers.scores, &buffers.probabilities, &buffers.output],
+        )?;
+        status(unsafe {
+            aclrtlaunch_pi05_vision_attention(
+                BLOCKS as u32,
+                ctx.raw_stream(),
+                q,
+                k,
+                v,
+                ptr(&buffers.scores)?,
+                ptr(&buffers.probabilities)?,
+                ptr(&buffers.output)?,
+            )
+        })?;
+        return Ok(Some(buffers.output.clone()));
+    }
+    #[cfg(not(apxinf_910b4_vision_attention))]
+    {
+        let _ = (ctx, qkv, policy, scratch);
+        Ok(None)
+    }
+}
+
+/// Project BF16 QKV on the action stream while the language prefix continues.
+pub fn try_overlap_qkv(ctx: &AscendNewContext, args: &super::gemm::GemmArgs<'_>) -> Result<bool> {
+    #[cfg(apxinf_910b4_overlap_qkv)]
+    {
+        use super::gemm::{nz_bf16_weight, validate_bindings, GemmImpl, GemmQuantization};
+
+        let Some(version) = args.weight_version else {
+            return Ok(false);
+        };
+        if !is_910b4()
+            || !fusion_flag("overlap_qkv", true)
+            || args.policy.impl_preference != GemmImpl::AclnnMatmul
+            || args.policy.accumulation_dtype != DType::F32
+            || args.policy.deterministic
+            || !matches!(args.quantization, GemmQuantization::None)
+            || args.alpha != 1.0
+            || args.output_scale != 1.0
+            || args.a.shape().dims() != [50, 1024]
+            || args.b.shape().dims() != [1024, 2560]
+            || args.out.shape().dims() != [50, 2560]
+            || !supported(ctx, &[args.a, args.b, args.out])
+        {
+            return Ok(false);
+        }
+        let a = ptr(args.a)?;
+        let out = ptr(args.out)?;
+        if a as usize % 32 != 0 || out as usize % 32 != 0 {
+            return Ok(false);
+        }
+        validate_bindings(ctx, &[args.a, args.b], &[args.out])?;
+        let packed = nz_bf16_weight(ctx, args.b, version)?;
+        status(unsafe {
+            aclrtlaunch_pi05_overlap_qkv(10, ctx.raw_stream(), a, ptr(&packed)?, out)
+        })?;
+        Ok(true)
+    }
+    #[cfg(not(apxinf_910b4_overlap_qkv))]
+    {
+        let _ = (ctx, args);
+        Ok(false)
+    }
+}
+
+/// Project the serial BF16 action attention output before gated RMSNorm.
+pub fn try_action_attention_output(
+    ctx: &AscendNewContext,
+    args: &super::gemm::GemmArgs<'_>,
+) -> Result<bool> {
+    #[cfg(apxinf_910b4_action_attention_output)]
+    {
+        use super::gemm::{
+            nz_bf16_weight, pack_bf16_l0b_weight, validate_bindings, GemmImpl, GemmQuantization,
+        };
+
+        let Some(version) = args.weight_version else {
+            return Ok(false);
+        };
+        if !is_910b4()
+            || !fusion_flag("action_attention_output", true)
+            || args.policy.impl_preference != GemmImpl::AclnnMatmul
+            || args.policy.accumulation_dtype != DType::F32
+            || args.policy.deterministic
+            || !matches!(args.quantization, GemmQuantization::None)
+            || args.alpha != 1.0
+            || args.output_scale != 1.0
+            || args.a.shape().dims() != [50, 2048]
+            || args.b.shape().dims() != [2048, 1024]
+            || args.out.shape().dims() != [50, 1024]
+            || !supported(ctx, &[args.a, args.b, args.out])
+        {
+            return Ok(false);
+        }
+        let a = ptr(args.a)?;
+        let out = ptr(args.out)?;
+        if a as usize % 32 != 0 || out as usize % 32 != 0 {
+            return Ok(false);
+        }
+        validate_bindings(ctx, &[args.a, args.b], &[args.out])?;
+        // Eager warmup takes the serial route. Staged capture also needs the
+        // vendor NZ layout for the first-step layers that overlap the prefix.
+        if !crate::runtime::capture_active() {
+            nz_bf16_weight(ctx, args.b, version)?;
+        }
+        let packed = pack_bf16_l0b_weight(ctx, args.b, version, 64)?;
+        status(unsafe {
+            aclrtlaunch_pi05_action_attention_output(16, ctx.raw_stream(), a, ptr(&packed)?, out)
+        })?;
+        Ok(true)
+    }
+    #[cfg(not(apxinf_910b4_action_attention_output))]
+    {
+        let _ = (ctx, args);
+        Ok(false)
+    }
+}
+
+/// Project the fixed 910B4 vision attention output into BF16 before residual LayerNorm.
+pub fn try_vision_out_cube(
+    ctx: &AscendNewContext,
+    input: &Tensor,
+    weight: &Tensor,
+    version: super::gemm::WeightVersion,
+    policy: &super::gemm::GemmPolicy,
+) -> Result<Option<Tensor>> {
+    #[cfg(apxinf_910b4_vision_out_cube)]
+    {
+        use super::gemm::{nz_bf16_weight, validate_bindings, GemmImpl};
+
+        if !is_910b4()
+            || !fusion_flag("v_out_cube", true)
+            || policy.impl_preference != GemmImpl::AclnnMatmul
+            || policy.accumulation_dtype != DType::F32
+            || policy.deterministic
+            || input.shape().dims() != [768, 1152]
+            || weight.shape().dims() != [1152, 1152]
+            || !supported(ctx, &[input, weight])
+        {
+            return Ok(None);
+        }
+        let a = ptr(input)?;
+        if a as usize % 32 != 0 {
+            return Ok(None);
+        }
+        let packed = nz_bf16_weight(ctx, weight, version)?;
+        let output = ctx.allocate_output(input.shape().clone(), DType::BF16)?;
+        validate_bindings(ctx, &[input, &packed], &[&output])?;
+        status(unsafe {
+            aclrtlaunch_pi05_vision_out_cube(
+                18, ctx.raw_stream(), a, ptr(&packed)?, ptr(&output)?,
+            )
+        })?;
+        return Ok(Some(output));
+    }
+    #[cfg(not(apxinf_910b4_vision_out_cube))]
+    {
+        let _ = (ctx, input, weight, version, policy);
+        Ok(None)
+    }
 }
 
 /// Project and add bias in FP32 before writing three BF16 vision QKV tensors.

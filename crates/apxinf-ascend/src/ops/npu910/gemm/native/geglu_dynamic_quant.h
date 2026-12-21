@@ -3,15 +3,13 @@
 constexpr uint32_t GEGLU_QUANT_COLS = 16384;
 constexpr uint32_t GEGLU_QUANT_TILE = 4096;
 
-template<bool KeepFp32Row, uint32_t PairWidth, bool RoundedInput>
+template<bool KeepFp32Row, uint32_t PairWidth>
 __aicore__ inline void enqueue_geglu_quant_input(
     TQue<QuePosition::VECIN, 2>& queue, const GlobalTensor<bfloat16_t>& input, uint32_t chunk) {
     constexpr uint32_t chunks = GEGLU_QUANT_COLS / GEGLU_QUANT_TILE;
     uint32_t base = chunk / chunks * 2 * GEGLU_QUANT_COLS + chunk % chunks * GEGLU_QUANT_TILE;
     auto local = queue.AllocTensor<bfloat16_t>();
-    if constexpr (RoundedInput) {
-        DataCopy(local, input[chunk * GEGLU_QUANT_TILE], GEGLU_QUANT_TILE);
-    } else if constexpr (PairWidth != 0) {
+    if constexpr (PairWidth != 0) {
         constexpr uint32_t groupBlocks = PairWidth * sizeof(bfloat16_t) / 32;
         const DataCopyParams gather{GEGLU_QUANT_TILE / PairWidth, groupBlocks, groupBlocks, 0};
         base = chunk * 2 * GEGLU_QUANT_TILE;
@@ -29,10 +27,9 @@ __aicore__ inline void enqueue_geglu_quant_input(
 }
 
 // Keep each rounded GeGLU row in UB until its dynamic quantization is complete.
-template<bool KeepFp32Row = false, uint32_t PairWidth = 0, bool RoundedInput = false>
+template<bool KeepFp32Row = false, uint32_t PairWidth = 0>
 __aicore__ inline void GegluDynamicQuant(
     GM_ADDR x, GM_ADDR codes, GM_ADDR scales, uint32_t rows) {
-    static_assert(!RoundedInput || (KeepFp32Row && PairWidth != 0));
     constexpr uint32_t cols = GEGLU_QUANT_COLS;
     constexpr uint32_t tile = GEGLU_QUANT_TILE;
     constexpr uint32_t chunks = cols / tile;
@@ -60,7 +57,7 @@ __aicore__ inline void GegluDynamicQuant(
     TQue<QuePosition::VECOUT, 2> codeQueue;
     TQue<QuePosition::VECOUT, 1> scaleQueue;
     TBuf<TPosition::VECCALC> rowBuffer, tileBuffer, gBuffer, hBuffer, maxBuffer, reduceBuffer;
-    pipe.InitBuffer(inputQueue, 2, (RoundedInput ? tile : 2 * tile) * sizeof(bfloat16_t));
+    pipe.InitBuffer(inputQueue, 2, 2 * tile * sizeof(bfloat16_t));
     pipe.InitBuffer(codeQueue, 2, cols * sizeof(int8_t));
     pipe.InitBuffer(scaleQueue, 1, (rowsPerBlock + 7) / 8 * 32);
     pipe.InitBuffer(rowBuffer, cols * (KeepFp32Row ? sizeof(float) : sizeof(bfloat16_t)) + rowPadding);
@@ -87,42 +84,40 @@ __aicore__ inline void GegluDynamicQuant(
     auto numerator = reduced[8];
     auto inverse = reduced[16];
     Duplicate(numerator, 127.0f, 8);
-    enqueue_geglu_quant_input<KeepFp32Row, PairWidth, RoundedInput>(inputQueue, gx, first * chunks);
+    enqueue_geglu_quant_input<KeepFp32Row, PairWidth>(inputQueue, gx, first * chunks);
     for (uint32_t row = first; row < end; ++row) {
         for (uint32_t col = 0; col < chunks; ++col) {
             auto f = fp32Row[KeepFp32Row ? col * tile : 0];
             auto in = inputQueue.DeQue<bfloat16_t>();
             Cast(f, in, RoundMode::CAST_NONE, tile);
-            if constexpr (!RoundedInput) Cast(g, in[tile], RoundMode::CAST_NONE, tile);
+            Cast(g, in[tile], RoundMode::CAST_NONE, tile);
             inputQueue.FreeTensor(in);
             uint32_t ahead = row * chunks + col + 1;
             if (ahead < end * chunks) {
-                enqueue_geglu_quant_input<KeepFp32Row, PairWidth, RoundedInput>(inputQueue, gx, ahead);
+                enqueue_geglu_quant_input<KeepFp32Row, PairWidth>(inputQueue, gx, ahead);
             }
-            if constexpr (!RoundedInput) {
-                Mul(h, g, g, tile);
-                constexpr float exponentScale = -1.5957691216057308f;
-                if constexpr (PairWidth != 0) {
-                    // Factor the cubic exponent as g * (a * g^2 + b).
-                    Muls(h, h, exponentScale * 0.044715f, tile);
-                    Adds(h, h, exponentScale, tile);
-                    Mul(h, h, g, tile);
-                } else {
-                    Mul(h, h, g, tile);
-                    Muls(h, h, 0.044715f, tile);
-                    Add(h, h, g, tile);
-                    Muls(h, h, exponentScale, tile);
-                }
-                Exp(h, h, tile);
-                Adds(h, h, 1.0f, tile);
-                Div(g, g, h, tile);
-                Mul(f, f, g, tile);
+            Mul(h, g, g, tile);
+            constexpr float exponentScale = -1.5957691216057308f;
+            if constexpr (PairWidth != 0) {
+                // Factor the cubic exponent as g * (a * g^2 + b).
+                Muls(h, h, exponentScale * 0.044715f, tile);
+                Adds(h, h, exponentScale, tile);
+                Mul(h, h, g, tile);
+            } else {
+                Mul(h, h, g, tile);
+                Muls(h, h, 0.044715f, tile);
+                Add(h, h, g, tile);
+                Muls(h, h, exponentScale, tile);
+            }
+            Exp(h, h, tile);
+            Adds(h, h, 1.0f, tile);
+            Div(g, g, h, tile);
+            Mul(f, f, g, tile);
 
-                // Preserve the BF16 rounding point before computing the row maximum.
-                auto result = bf16Row[KeepFp32Row ? 0 : col * tile];
-                Cast(result, f, RoundMode::CAST_RINT, tile);
-                Cast(f, result, RoundMode::CAST_NONE, tile);
-            }
+            // Preserve the BF16 rounding point before computing the row maximum.
+            auto result = bf16Row[KeepFp32Row ? 0 : col * tile];
+            Cast(result, f, RoundMode::CAST_RINT, tile);
+            Cast(f, result, RoundMode::CAST_NONE, tile);
             if (col == 0) Abs(maxima, f, tile);
             else {
                 Abs(g, f, tile);
@@ -147,7 +142,7 @@ __aicore__ inline void GegluDynamicQuant(
         auto event = GetTPipePtr()->FetchEventID(HardEvent::V_S);
         SetFlag<HardEvent::V_S>(event);
         WaitFlag<HardEvent::V_S>(event);
-        float multiplier = inverse.GetValue(0);
+        const float multiplier = inverse.GetValue(0);
         localScales.SetValue(row - first, 1.0f / multiplier);
 
         auto quantized = codeQueue.AllocTensor<int8_t>();

@@ -7,6 +7,9 @@ namespace {
 constexpr int kRows = 768;
 constexpr int kWidth = 1152;
 constexpr int kRowsPerCore = 128;
+constexpr int kRowSlabs = kRows / kRowsPerCore;
+constexpr int kTile = 128;
+constexpr int kWeightPanelK = 384;
 using A = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
 using B = MatmulType<TPosition::GM, CubeFormat::NZ, bfloat16_t>;
 using C = MatmulType<TPosition::GM, CubeFormat::ND, bfloat16_t>;
@@ -17,10 +20,20 @@ __aicore__ constexpr auto MakeTiling() {
     config.singleCoreM = kRowsPerCore;
     config.singleCoreN = kWidth;
     config.singleCoreK = kWidth;
-    config.basicM = 128;
-    config.basicN = 128;
-    config.basicK = 128;
-    return GetMatmulApiTiling<A, B, C, Bias>(config);
+    config.basicM = kTile;
+    config.basicN = kTile;
+    config.basicK = kTile;
+    using Tile = Std::integral_constant<int, kTile>;
+    using Width = Std::integral_constant<int, kWidth>;
+    using Single = Std::tuple<Tile, Width, Width>;
+    using L1 = Std::tuple<Tile, Tile, Width, Std::integral_constant<int, kWeightPanelK>>;
+    using Base = Std::tuple<Tile, Tile, Tile>;
+    auto tiling = GetMatmulApiTiling<A, B, C, Bias, Single, L1, Base>(config);
+    // Reuse the full activation panel across the nine column tiles.
+    // One A panel and two B panels use 480 KiB before bias.
+    tiling.depthA1 = tiling.stepKa;
+    tiling.shareL1Size = GetL1UsedSize<A, B, C, Bias>(config, tiling.depthA1, tiling.depthB1);
+    return tiling;
 }
 constexpr auto kTiling = MakeTiling();
 }
@@ -28,9 +41,9 @@ constexpr auto kTiling = MakeTiling();
 extern "C" __global__ __aicore__ void pi05_vision_qkv_cube(
     GM_ADDR input, GM_ADDR weight, GM_ADDR bias, GM_ADDR query, GM_ADDR key, GM_ADDR value) {
     KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIC_ONLY);
-    // Each block writes one full-width, 128-row slab of a BSND projection.
-    const int projection = GetBlockIdx() % 3;
-    const int row = GetBlockIdx() / 3 * kRowsPerCore;
+    // Adjacent blocks read the same projection weights for disjoint BSND row slabs.
+    const int projection = GetBlockIdx() / kRowSlabs;
+    const int row = GetBlockIdx() % kRowSlabs * kRowsPerCore;
     const int weightCol = projection * kWidth;
     GM_ADDR output = projection == 0 ? query : (projection == 1 ? key : value);
     GlobalTensor<bfloat16_t> a, b, c;

@@ -176,7 +176,7 @@ pub fn gemm(ctx: &AscendNewContext, args: GemmArgs<'_>) -> Result<()> {
     let out_ptr = device_ptr(args.out)?;
 
     let acl_a = crate::runtime::acl_tensor::AclTensor::from_device(a_ptr, args.a.shape(), dtype);
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     let short_nz_weight = args.a.shape().dims().first() == Some(&50)
         && match args.b.shape().dims() {
             [1024, 8192] | [4096, 1024] => true,
@@ -184,14 +184,14 @@ pub fn gemm(ctx: &AscendNewContext, args: GemmArgs<'_>) -> Result<()> {
             [1024, 2560] | [2048, 1024] => super::super::fusions::is_910b4(),
             _ => false,
         };
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     let use_nz = args.b.dtype() == DType::BF16
         && args.b.shape().dims().len() == 2
         && args.b.shape().dims()[0] % 16 == 0
         && args.b.shape().dims()[1] % 16 == 0
         && ((args.a.shape().dims()[0] >= 128 && args.b.shape().dims()[0] == 1152)
             || short_nz_weight);
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     let acl_b = if use_nz && args.weight_version.is_some() {
         let d = args.b.shape().dims();
         let w = nz_bf16_weight(ctx, args.b, args.weight_version.unwrap())?;
@@ -199,7 +199,7 @@ pub fn gemm(ctx: &AscendNewContext, args: GemmArgs<'_>) -> Result<()> {
     } else {
         weight_descriptor(ctx, args.b, args.weight_version)?
     };
-    #[cfg(not(feature = "910b-fusions"))]
+    #[cfg(not(feature = "910b-selective-int8"))]
     let acl_b = weight_descriptor(ctx, args.b, args.weight_version)?;
     let acl_out = crate::runtime::acl_tensor::AclTensor::from_device(out_ptr, args.out.shape(), dtype);
 
@@ -298,7 +298,7 @@ pub fn gemm_geglu_with_scratch(
     #[cfg(not(apxinf_910b4_action_gate_up))]
     gemm(ctx, projection)?;
 
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if super::super::fusions::try_geglu(ctx, gemm_out, args.gemm.out)? {
         return Ok(());
     }
@@ -350,7 +350,7 @@ pub(crate) fn device_ptr(tensor: &Tensor) -> Result<usize> {
 /// Prepare a physical [N,K] copy once for explicitly immutable weights.
 /// Source storage is retained so a cached pointer cannot be recycled; packing
 /// is standalone storage and must finish during warmup, before capture.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 fn transposed_weight(
     ctx: &AscendNewContext,
     weight: &Tensor,
@@ -378,7 +378,7 @@ fn transposed_weight(
     Ok(packed)
 }
 
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 fn nz_weight(
     ctx: &AscendNewContext,
     weight: &Tensor,
@@ -388,7 +388,59 @@ fn nz_weight(
     pack_nz_i8_weight(ctx, weight, version, packed_k, 0)
 }
 
-#[cfg(feature = "910b-fusions")]
+#[cfg(apxinf_910b4_geglu_quant_vector)]
+pub(in crate::ops::npu910) fn pack_language_gate_up_weight(
+    ctx: &AscendNewContext,
+    weight: &Tensor,
+    version: WeightVersion,
+) -> Result<Tensor> {
+    use crate::runtime::execution::buffer::AscendBuffer;
+    use apxinf_core::Shape;
+
+    // Match the gate/up tile and column groups in language_gate_up_geglu.cpp.
+    const HALF: usize = 64;
+    const COLUMN_GROUPS: usize = 4;
+    const FRACTAL_K: usize = 32;
+    let dims = weight.shape().dims();
+    let (k, n) = (dims[0], dims[1]);
+    // Give the fused Cube layout its own entry beside regular and paired NZ.
+    let key = (device_ptr(weight)?, version.get(), k, n, k, n, usize::MAX);
+    if let Some((_, packed)) = ctx.nz_weights.borrow().get(&key) {
+        return Ok(packed.clone());
+    }
+    if crate::runtime::capture_active() {
+        return Err(Error::Other(
+            "Language gate/up weights must be packed before graph capture".into(),
+        ));
+    }
+    // Within each group, pair gate/up columns and make each K fractal contiguous.
+    let tiles_per_group = n / (COLUMN_GROUPS * 2 * HALF);
+    let input = weight.reshape(vec![
+        k / FRACTAL_K,
+        FRACTAL_K,
+        2,
+        COLUMN_GROUPS,
+        tiles_per_group,
+        HALF,
+    ])?;
+    let packed_shape = Shape::new(vec![
+        COLUMN_GROUPS,
+        k / FRACTAL_K,
+        tiles_per_group,
+        2,
+        HALF,
+        FRACTAL_K,
+    ]);
+    let buffer = AscendBuffer::alloc_zeros(weight.size_in_bytes(), ctx.device_id())?;
+    let mut packed = ctx.retain_output(&buffer.as_tensor(packed_shape, DType::I8)?)?;
+    super::super::shape_ops::transpose(ctx, &input, &[3, 0, 4, 2, 5, 1], &mut packed)?;
+    ctx.nz_weights
+        .borrow_mut()
+        .insert(key, (weight.clone(), packed.clone()));
+    Ok(packed)
+}
+
+#[cfg(feature = "910b-selective-int8")]
 fn pack_nz_i8_weight(
     ctx: &AscendNewContext,
     weight: &Tensor,
@@ -443,7 +495,7 @@ fn pack_nz_i8_weight(
     Ok(packed)
 }
 
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub(crate) fn nz_bf16_weight(
     ctx: &AscendNewContext,
     weight: &Tensor,
@@ -452,7 +504,60 @@ pub(crate) fn nz_bf16_weight(
     pack_nz_bf16_weight(ctx, weight, version, weight.shape().dims()[1])
 }
 
-#[cfg(feature = "910b-fusions")]
+#[cfg(any(
+    apxinf_910b4_action_attention_output,
+    apxinf_910b4_action_gate_up,
+    apxinf_910b4_action_down,
+))]
+pub(in crate::ops::npu910) fn pack_bf16_l0b_weight(
+    ctx: &AscendNewContext,
+    weight: &Tensor,
+    version: WeightVersion,
+    tile_columns: usize,
+) -> Result<Tensor> {
+    use apxinf_core::Shape;
+    use crate::runtime::execution::buffer::AscendBuffer;
+
+    const FRACTAL: usize = 16;
+    let dims = weight.shape().dims();
+    let (k, n) = (dims[0], dims[1]);
+    // The last cache field distinguishes this physical layout from ordinary NZ.
+    let key = (device_ptr(weight)?, version.get(), k, n, k, n, tile_columns);
+    if let Some((_, packed)) = ctx.nz_weights.borrow().get(&key) {
+        return Ok(packed.clone());
+    }
+    if crate::runtime::capture_active() {
+        return Err(Error::Other(
+            "BF16 L0B weights must be prepared before capture".into(),
+        ));
+    }
+    let buffer = AscendBuffer::alloc_zeros(weight.size_in_bytes(), ctx.device_id())?;
+    let input = weight.reshape(vec![
+        k / FRACTAL,
+        FRACTAL,
+        n / tile_columns,
+        tile_columns / FRACTAL,
+        FRACTAL,
+    ])?;
+    let mut packed = ctx.retain_output(&buffer.as_tensor(
+        Shape::new(vec![
+            n / tile_columns,
+            k / FRACTAL,
+            tile_columns / FRACTAL,
+            FRACTAL,
+            FRACTAL,
+        ]),
+        DType::BF16,
+    )?)?;
+    // Within each column tile, order the fractals by K and store each in L0B order.
+    super::super::shape_ops::transpose(ctx, &input, &[2, 0, 3, 4, 1], &mut packed)?;
+    ctx.nz_weights
+        .borrow_mut()
+        .insert(key, (weight.clone(), packed.clone()));
+    Ok(packed)
+}
+
+#[cfg(feature = "910b-selective-int8")]
 fn pack_nz_bf16_weight(
     ctx: &AscendNewContext,
     weight: &Tensor,
@@ -532,13 +637,13 @@ fn weight_descriptor(
 ) -> Result<crate::runtime::acl_tensor::AclTensor> {
     // Large down projections favor ND on 910B: physical transpose selects
     // a slower tiling. Keep logical weights and quantization unchanged.
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if weight.dtype() == DType::BF16 && weight.shape().dims() == [16384, 2048] {
         return Ok(crate::runtime::acl_tensor::AclTensor::from_device(
             device_ptr(weight)?, weight.shape(), weight.dtype(),
         ));
     }
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     if let Some(version) =
         version.filter(|_| weight.dtype() == DType::BF16 && weight.shape().dims().len() == 2)
     {
@@ -619,7 +724,7 @@ pub fn dynamic_quantize(
 }
 
 /// BF16-rounded vision GELU and no-smooth dynamic quantization on Ascend 910B4.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn try_vision_gelu_dynamic_quant(
     ctx: &AscendNewContext,
     input: &Tensor,
@@ -641,8 +746,24 @@ pub fn try_vision_gelu_dynamic_quant(
     Ok(None)
 }
 
+/// Temporary storage for the padded vision FFN on one execution stream.
+#[cfg(feature = "910b-selective-int8")]
+#[derive(Default)]
+pub struct VisionFfnScratch {
+    #[cfg(apxinf_910b4_vision_gelu_quant)]
+    buffers: Option<VisionFfnBuffers>,
+}
+
+#[cfg(apxinf_910b4_vision_gelu_quant)]
+struct VisionFfnBuffers {
+    biased: Tensor,
+    codes: Tensor,
+    rows: Tensor,
+    output: Tensor,
+}
+
 /// Zero-pad the BF16 FC1 output and the corresponding W8A8 FC2 reduction.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn try_vision_ffn_padded(
     ctx: &AscendNewContext,
     input: &Tensor,
@@ -651,6 +772,26 @@ pub fn try_vision_ffn_padded(
     fc2_weight: &Tensor,
     fc2_channels: &Tensor,
     version: WeightVersion,
+) -> Result<Option<Tensor>> {
+    try_vision_ffn_padded_with_scratch(
+        ctx, input, fc1_weight, fc1_bias, fc2_weight, fc2_channels, version,
+        &mut VisionFfnScratch::default(),
+    )
+}
+
+/// Run the padded FFN using caller-owned intermediates. Enqueue all consumers
+/// of the returned tensor on this stream before using the scratch again.
+#[cfg(feature = "910b-selective-int8")]
+#[allow(clippy::too_many_arguments)]
+pub fn try_vision_ffn_padded_with_scratch(
+    ctx: &AscendNewContext,
+    input: &Tensor,
+    fc1_weight: &Tensor,
+    fc1_bias: &Tensor,
+    fc2_weight: &Tensor,
+    fc2_channels: &Tensor,
+    version: WeightVersion,
+    scratch: &mut VisionFfnScratch,
 ) -> Result<Option<Tensor>> {
     #[cfg(apxinf_910b4_vision_gelu_quant)]
     if super::super::fusions::prefer_vision_fc1_addmm(input, fc1_weight)
@@ -665,39 +806,49 @@ pub fn try_vision_ffn_padded(
         use apxinf_core::Shape;
 
         const PADDED_WIDTH: usize = 4352;
-        let mut biased = ctx.allocate_output(Shape::new(vec![768, PADDED_WIDTH]), DType::BF16)?;
-        let mut codes = ctx.allocate_output(biased.shape().clone(), DType::I8)?;
-        let mut rows = ctx.allocate_output(Shape::new(vec![768]), DType::F32)?;
-        let output = ctx.allocate_output(Shape::new(vec![768, 1152]), DType::BF16)?;
+        let VisionFfnBuffers { biased, codes, rows, output } = match &mut scratch.buffers {
+            Some(buffers) => buffers,
+            slot => {
+                let shape = Shape::new(vec![768, PADDED_WIDTH]);
+                slot.insert(VisionFfnBuffers {
+                    biased: ctx.allocate_output(shape.clone(), DType::BF16)?,
+                    codes: ctx.allocate_output(shape, DType::I8)?,
+                    rows: ctx.allocate_output(Shape::new(vec![768]), DType::F32)?,
+                    output: ctx.allocate_output(Shape::new(vec![768, 1152]), DType::BF16)?,
+                })
+            }
+        };
         validate_bindings(
             ctx,
             &[input, fc1_weight, fc1_bias, fc2_weight, fc2_channels],
-            &[&biased, &codes, &rows, &output],
+            &[biased, codes, rows, output],
         )?;
         let fc1 = pack_nz_bf16_weight(ctx, fc1_weight, version, PADDED_WIDTH)?;
-        let direct = super::super::fusions::prefer_vision_fc1_cube(input, &biased)?;
+        let direct = super::super::fusions::prefer_vision_fc1_cube(input, biased)?;
         let bias = pad_vision_fc1_bias(ctx, fc1_bias, version, PADDED_WIDTH, direct)?;
         let fc2 = nz_weight(ctx, fc2_weight, version, PADDED_WIDTH)?;
         if direct {
-            super::super::fusions::enqueue_vision_fc1_cube(ctx, input, &fc1, &bias, &mut biased)?;
+            super::super::fusions::enqueue_vision_fc1_cube(ctx, input, &fc1, &bias, biased)?;
         } else {
-            run_addmm_weight_nz(ctx, input, &fc1, &bias, &biased)?;
+            run_addmm_weight_nz(ctx, input, &fc1, &bias, biased)?;
         }
         super::super::fusions::enqueue_vision_gelu_dynamic_quant(
-            ctx, &biased, &mut codes, &mut rows, true,
+            ctx, biased, codes, rows, true,
         )?;
-        let descriptor = crate::runtime::acl_tensor::AclTensor::from_device_nz_i8(
-            device_ptr(&fc2)?, PADDED_WIDTH, 1152,
-        );
-        run_w8a8(ctx, &codes, &descriptor, &rows, fc2_channels, &output)?;
-        return Ok(Some(output));
+        if !super::super::fusions::try_vision_fc2(ctx, codes, &fc2, rows, fc2_channels, output)? {
+            let descriptor = crate::runtime::acl_tensor::AclTensor::from_device_nz_i8(
+                device_ptr(&fc2)?, PADDED_WIDTH, 1152,
+            );
+            run_w8a8(ctx, codes, &descriptor, rows, fc2_channels, output)?;
+        }
+        return Ok(Some(output.clone()));
     }
-    let _ = (ctx, input, fc1_weight, fc1_bias, fc2_weight, fc2_channels, version);
+    let _ = (ctx, input, fc1_weight, fc1_bias, fc2_weight, fc2_channels, version, scratch);
     Ok(None)
 }
 
 /// Wide GeGLU followed by no-smooth dynamic quantization on Ascend 910B4.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn geglu_dynamic_quant(
     ctx: &AscendNewContext,
     input: &Tensor,
@@ -725,7 +876,7 @@ pub fn geglu_dynamic_quant(
 }
 
 /// Allocate the BF16 staging matrix shared by the language gate/up projections.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn allocate_geglu_projection_staging(
     ctx: &AscendNewContext,
     rows: usize,
@@ -772,7 +923,7 @@ pub fn allocate_geglu_projection_staging(
 
 /// Run a W8A8 up/gate projection and quantize its GeGLU output using paired
 /// column groups in the intermediate. Returns false for unsupported bindings.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn try_w8a8_geglu_dynamic_quant(
     ctx: &AscendNewContext,
     gemm: &GemmArgs<'_>,
@@ -807,13 +958,13 @@ pub fn try_w8a8_geglu_dynamic_quant(
                 &[gemm.a, gemm.b, row_scales, channel_scales],
                 &[gemm.out, codes, scales],
             )?;
-            let weight = pack_nz_i8_weight(ctx, gemm.b, version, K, PAIR_WIDTH)?;
             let channels = pair_geglu_channel_scales(ctx, channel_scales, version, PAIR_WIDTH)?;
             if super::super::fusions::try_language_gate_up_geglu(
-                ctx, gemm, &weight, &channels, codes, scales,
+                ctx, gemm, version, &channels, codes, scales,
             )? {
                 return Ok(true);
             }
+            let weight = pack_nz_i8_weight(ctx, gemm.b, version, K, PAIR_WIDTH)?;
             let descriptor = crate::runtime::acl_tensor::AclTensor::from_device_nz_i8(
                 device_ptr(&weight)?, K, N,
             );
@@ -882,7 +1033,7 @@ fn gemm_w8a8(
         return Err(Error::Other("W8A8 GEMM requires I8 [M,K]@[K,N], F32 row/channel scales, float [M,N], unit alpha/output_scale".into()));
     }
     validate_bindings(ctx, &[args.a, args.b, rows, channels], &[args.out])?;
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     let packed = if let Some(version) = args
         .weight_version
         .filter(|_| a[0] >= 128 && b[0] % 16 == 0 && b[1] % 32 == 0)
@@ -891,13 +1042,19 @@ fn gemm_w8a8(
     } else {
         None
     };
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(all(feature = "910b-selective-int8", apxinf_910b4_language_down))]
+    if let Some(weight) = &packed {
+        if super::super::fusions::try_language_down(ctx, args, weight, rows, channels)? {
+            return Ok(());
+        }
+    }
+    #[cfg(feature = "910b-selective-int8")]
     let b_descriptor = if let Some(weight) = &packed {
         crate::runtime::acl_tensor::AclTensor::from_device_nz_i8(device_ptr(weight)?, b[0], b[1])
     } else {
         w8a8_tensor_desc(args.b)?
     };
-    #[cfg(not(feature = "910b-fusions"))]
+    #[cfg(not(feature = "910b-selective-int8"))]
     let b_descriptor = w8a8_tensor_desc(args.b)?;
     run_w8a8(ctx, args.a, &b_descriptor, rows, channels, args.out)
 }
@@ -1088,13 +1245,13 @@ mod int8_tests {
             assert!(gemm(&ctx, bad).is_err());
             drop(captured);
         }
-        #[cfg(feature = "910b-fusions")]
+        #[cfg(feature = "910b-selective-int8")]
         {
             check_immutable_w8a8_packing_reference_replay_and_version(&ctx);
             check_bf16_nz_reference_replay(&ctx);
         }
     }
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     fn check_bf16_nz_reference_replay(ctx: &AscendNewContext) {
         for (m, k, n) in [
             (50, 2048, 1024),
@@ -1147,7 +1304,7 @@ mod int8_tests {
             );
         }
     }
-    #[cfg(feature = "910b-fusions")]
+    #[cfg(feature = "910b-selective-int8")]
     fn check_immutable_w8a8_packing_reference_replay_and_version(ctx: &AscendNewContext) {
         for (m, k, n) in [
             (17, 2048, 2048),
@@ -1382,7 +1539,7 @@ pub fn gemm_bias(ctx: &AscendNewContext, args: GemmBiasArgs<'_>) -> Result<()> {
 }
 
 /// Attempt the BF16 NZ projection with bias added before BF16 writeback.
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 pub fn try_gemm_bias_nz(ctx: &AscendNewContext, args: GemmBiasArgs<'_>) -> Result<bool> {
     let GemmBiasArgs { gemm, bias } = args;
     let Some(version) = gemm.weight_version else {
@@ -1415,7 +1572,7 @@ pub fn try_gemm_bias_nz(ctx: &AscendNewContext, args: GemmBiasArgs<'_>) -> Resul
     Ok(true)
 }
 
-#[cfg(feature = "910b-fusions")]
+#[cfg(feature = "910b-selective-int8")]
 fn run_addmm_weight_nz(
     ctx: &AscendNewContext,
     input: &Tensor,

@@ -30,3 +30,5 @@ pub fn capture_rgb(
 }
 
 pub struct CapturedGraph;
+
+mod staged_replay;

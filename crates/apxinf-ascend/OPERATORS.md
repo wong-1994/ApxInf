@@ -4,17 +4,17 @@ Safe APIs are exported from `apxinf_ascend::l3::ops`.
 
 | API | Contract | Implementation |
 | --- | --- | --- |
-| `dynamic_quantize` | BF16/F16 `[M,K]` -> I8 codes `[M,K]`, F32 per-token scales `[M]`; CANN symmetric dynamic rounding and zero-row semantics | Batched AscendC Vector kernel for BF16 `[951,2048]` with `910b-fusions` on Ascend 910B4. ACLNN DynamicQuant fallback |
+| `dynamic_quantize` | BF16/F16 `[M,K]` -> I8 codes `[M,K]`, F32 per-token scales `[M]`; CANN symmetric dynamic rounding and zero-row semantics | Batched AscendC Vector kernel for BF16 `[951,2048]` with `910b-selective-int8` on Ascend 910B4. ACLNN DynamicQuant fallback |
 | `gemm`, `GemmQuantization::W8A8` | I8 `[M,K]` @ I8 `[K,N]`, F32 row `[M]` and channel `[N]` scales -> BF16/F16 `[M,N]`; INT32 accumulation, unit alpha/output_scale | ACLNN QuantMatmulV4 |
 | `try_gemm_bias_nz` | BF16 `[M,K] @ [K,N] + [N]` with aligned immutable weights and unit coefficients; bias precedes BF16 writeback | ACLNN AddmmWeightNz |
-| `gemm_geglu` with BF16 action geometry | BF16 `[50,1024] @ [1024,8192]` with immutable NZ weights, then GeGLU | 16-core fixed-tiling Cube projection and Vector GeGLU, with tile-major BF16 staging when at least 24 Vector cores are available, with `910b-fusions` on Ascend 910B4. `APXINF_910B_ACTION_GATE_UP=0` restores the ACLNN projection |
+| `gemm_geglu` with BF16 action geometry | BF16 `[50,1024] @ [1024,8192]` with immutable NZ weights, then GeGLU | 16-core fixed-tiling Cube projection and Vector GeGLU, with tile-major BF16 staging when at least 24 Vector cores are available, with `910b-selective-int8` on Ascend 910B4. `APXINF_910B_ACTION_GATE_UP=0` restores the ACLNN projection |
 | `gemm_geglu` with W8A8 | Above projection to float `[M,2N]`, followed by the same GeGLU as BF16 | QuantMatmulV4 + bounded single-output AscendC GeGLU (ACLNN fallback) |
 | PI0.5 paired language gate/up and GeGLU quantization | INT8 `[951,2048]` × paired INT8 NZ `[2048,32768]`, FP32 row and channel scales, BF16 rounding before and after GeGLU, whole-row dynamic INT8 quantization | Ascend910B4 mixed Cube/Vector compact BF16 writeback plus Vector quantization |
-| `geglu_dynamic_quant` | BF16 `[951,32768]` -> I8 `[951,16384]` and F32 `[951]`; symmetric quantization of BF16-rounded GeGLU | Independently registered AscendC Vector kernel with `910b-fusions` on Ascend 910B4 |
+| `geglu_dynamic_quant` | BF16 `[951,32768]` -> I8 `[951,16384]` and F32 `[951]`; symmetric quantization of BF16-rounded GeGLU | Independently registered AscendC Vector kernel with `910b-selective-int8` on Ascend 910B4 |
 | `padded_small_mqa` | BF16 query `[1,50,8,256]` and K/V `[1,1024,1,256]` with 1001 live keys; scaled softmax excludes the padded columns | Fixed-tiling Cube QK, independently registered Vector softmax with ten query rows per core on a 40-core launch, and ACLNN Mm for PV on Ascend 910B4 |
-| `try_action_input_norm` | BF16 action projection `[50,1024]`, bias `[1024]`, and modulation `[3072]`. Emits the BF16 biased residual and its adaptive RMS normalization | Vector kernel with `910b-fusions` on Ascend 910B4. `APXINF_910B_ACTION_INPUT_NORM=0` selects separate operations |
-| `try_action_euler` | BF16 state and velocity `[50,32]`, BF16 velocity bias `[32]`, FP32 step size; rounds to BF16 after bias, scaling, and state add | Single Vector block with `910b-fusions` on Ascend 910B4. `APXINF_910B_ACTION_EULER=0` selects separate pointwise operations |
-| `try_add_rms_dynamic_quant` | Two BF16 `[951,2048]` inputs and BF16 `[2048]` norm weight -> BF16 residual, I8 `[951,2048]` codes and F32 `[951]` scales; quantizes the BF16-rounded normalization without smoothing | Fused AscendC kernel with `910b-fusions` on Ascend 910B4 |
+| `try_action_input_norm` | BF16 action projection `[50,1024]`, bias `[1024]`, and modulation `[3072]`. Emits the BF16 biased residual and its adaptive RMS normalization | Vector kernel with `910b-selective-int8` on Ascend 910B4. `APXINF_910B_ACTION_INPUT_NORM=0` selects separate operations |
+| `try_action_euler` | BF16 state and velocity `[50,32]`, BF16 velocity bias `[32]`, FP32 step size; rounds to BF16 after bias, scaling, and state add | Single Vector block with `910b-selective-int8` on Ascend 910B4. `APXINF_910B_ACTION_EULER=0` selects separate pointwise operations |
+| `try_add_rms_dynamic_quant` | Two BF16 `[951,2048]` inputs and BF16 `[2048]` norm weight -> BF16 residual, I8 `[951,2048]` codes and F32 `[951]` scales; quantizes the BF16-rounded normalization without smoothing | Fused AscendC kernel with `910b-selective-int8` on Ascend 910B4 |
 
 Quantized bindings must be on the context's device. Shapes/dtypes and output
 aliasing are validated before FFI. FP8/NVFP4 modes are unsupported and return
@@ -28,7 +28,7 @@ small and prefix-like row counts, eager/captured parity and changed-input replay
 Set `APXINF_910B_L_DYNAMIC_QUANT=0` to use ACLNN DynamicQuant for the
 `[951,2048]` language attention output as well.
 
-With `910b-fusions`, explicitly immutable I8 weights can be packed into
+With `910b-selective-int8`, explicitly immutable I8 weights can be packed into
 FRACTAL_NZ `[N/32,K/16,16,32]` storage for M >= 128, K divisible by 16
 and N divisible by 32. Logical `[K,N]` codes and channel scales are unchanged.
 Small, unaligned or mutable weights retain ND. BF16 immutable weights use
@@ -80,7 +80,7 @@ Set `APXINF_910B_L_ADD_ROUNDED_RMS_NORM=0` to use separate Add and RMSNorm.
 
 ### Optional 910B BF16 fusions
 
-With `910b-fusions` on 910B, vision QKV projections with 768 or more rows
+With `910b-selective-int8` on 910B, vision QKV projections with 768 or more rows
 prefer immutable-weight GEMM followed by the bounded row-blocked bias and
 split kernel. On 910B4, the 768-row, 1152-channel case uses an independently
 registered Vector kernel that assigns contiguous four-row tiles to each
@@ -124,7 +124,7 @@ and 951-row language QKV/RoPE shapes with eight query heads and one KV head
 use an independently registered Vector kernel.
 
 
-On Ascend 910B4 with `910b-fusions`, unmasked BF16 attention with
+On Ascend 910B4 with `910b-selective-int8`, unmasked BF16 attention with
 Q/O `[1,50,8,256]`, 1001 live K/V rows and scale `1/16` can use
 two BF16 matrix multiplies with batched FP32 scaled softmax between them.
 PI0.5 reserves physical `[1024,256]` KV buffers and initializes their 23

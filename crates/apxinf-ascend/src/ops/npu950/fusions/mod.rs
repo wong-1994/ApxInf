@@ -16,7 +16,7 @@ extern "C" {
 
 // ── Experiment switches (opt-in, process-stable) ──────────────────────
 //
-// The enclosing `910b-fusions` feature remains the main opt-in. Inside it,
+// The enclosing `910b-selective-int8` feature remains the main opt-in. Inside it,
 // each non-GEMM candidate keeps its own switch so baseline behaviour can be
 // restored and each change can be attributed. `APXINF_950_NONGEMM=1` arms
 // the candidates; individual `APXINF_950_*` variables set to "0" disable one.

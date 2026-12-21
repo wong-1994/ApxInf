@@ -319,7 +319,7 @@ pub fn layer_norm(ctx: &AscendNewContext, args: LayerNormArgs<'_>) -> Result<()>
 /// Adaptive RMS norm: split norm_style into scale + shift, then
 /// `normalized = rms_norm(input) * scale + shift`.
 pub fn adaptive_rms_norm(ctx: &AscendNewContext, args: AdaptiveRmsNormArgs<'_>) -> Result<()> {
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if super::fusions::try_adarms(ctx, args.input, args.norm_style, args.normalized, args.eps)? { return Ok(()); }
 
     let stream = ctx.raw_stream();
@@ -604,7 +604,7 @@ pub fn bias_residual_rms_norm(ctx: &AscendNewContext, args: BiasResidualRmsNormA
 
 /// Bias + residual + Layer norm.
 pub fn bias_residual_layer_norm(ctx: &AscendNewContext, args: BiasResidualLayerNormArgs<'_>) -> Result<()> {
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if args.input.dtype() == DType::BF16 { return add_layer_norm_910b(ctx, args); }
 
     // Step 1: hidden = (input + bias) + residual (reuse bias_residual)
@@ -616,7 +616,7 @@ pub fn bias_residual_layer_norm(ctx: &AscendNewContext, args: BiasResidualLayerN
 
 /// AdaGate residual: `hidden = input * gate_style[2*cols:3*cols] + residual`.
 pub fn ada_gate_residual(ctx: &AscendNewContext, args: AdaGateResidualArgs<'_>) -> Result<()> {
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if super::fusions::try_gate(ctx, args.input, args.gate_style, args.residual, args.hidden)? { return Ok(()); }
 
     let stream = ctx.raw_stream();
@@ -683,7 +683,7 @@ pub fn ada_gate_residual_rms_norm(
 ) -> Result<()> {
     // iter_4: one fused launch for both steps when the shapes are in contract. The fused kernel
     // writes `hidden` as well, so the two-kernel path below stays as the fallback.
-    #[cfg(feature = "950-fusions")]
+    #[cfg(feature = "950-bf16")]
     if super::fusions::try_adarms_gate(
         ctx,
         args.input,
@@ -868,7 +868,7 @@ pub fn add_layer_norm(ctx: &AscendNewContext, mut args: AddLayerNormArgs<'_>) ->
     .map_err(|e| Error::Other(format!("add_layer_norm: {e}")))
 }
 
-#[cfg(feature = "950-fusions")]
+#[cfg(feature = "950-bf16")]
 fn add_layer_norm_910b(ctx: &AscendNewContext, args: BiasResidualLayerNormArgs<'_>) -> Result<()> {
     let dtype = args.input.dtype();
     let dims = args.input.shape().dims();
@@ -895,5 +895,5 @@ fn add_layer_norm_910b(ctx: &AscendNewContext, args: BiasResidualLayerNormArgs<'
     ).map_err(|e| Error::Other(format!("aclnnAddLayerNorm: {e}")))
 }
 
-#[cfg(feature = "950-fusions")]
+#[cfg(feature = "950-bf16")]
 pub(super) mod native;

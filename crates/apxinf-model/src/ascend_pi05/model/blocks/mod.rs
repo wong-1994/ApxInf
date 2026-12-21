@@ -1,6 +1,6 @@
 //! PI0.5 Ascend semantic backbones and layers (BF16 residuals and selective INT8).
 
-#[cfg(feature = "ascend-910b-fusions")]
+#[cfg(feature = "ascend-910b-selective-int8")]
 #[path = "selective_int8_910b/mod.rs"]
 pub(super) mod bf16;
 #[cfg(feature = "ascend-910b-bf16")]
@@ -64,6 +64,15 @@ impl L3Policies {
 pub trait Blocks {
     type Prefix;
     type StepModulation;
+    type ActionScratch: Default;
+    fn supports_overlap(&self, _tokens: usize) -> bool { false }
+    fn infer_overlapped<'a>(
+        &self, _embedded: &Tensor, _noise: &Tensor, _cuts: &[usize],
+        _regions: &mut backend::CaptureRegions<'a>, _secondary: &backend::CaptureStream,
+        _session: &'a backend::ExecutionSession,
+    ) -> Result<Tensor> {
+        Err(apxinf_core::Error::Other("prefix overlap is unavailable".into()))
+    }
     fn config(&self) -> &Pi05Config;
     fn vision(&self, patches: &Tensor, native: bool) -> Result<Tensor>;
     fn embed_prefix(&self, vision: &Tensor, ids: &DeviceBuffer, count: usize) -> Result<Tensor>;
@@ -101,5 +110,6 @@ pub trait Blocks {
         modulation: &Self::StepModulation,
         prefix: &Self::Prefix,
         dt: f32,
+        scratch: &mut Self::ActionScratch,
     ) -> Result<Tensor>;
 }

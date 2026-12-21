@@ -6,13 +6,14 @@ using namespace AscendC;
 namespace {
 constexpr uint32_t Rows = 768;
 constexpr uint32_t Cols = 1152;
-constexpr uint32_t TileRows = 6;
+constexpr uint32_t TileRows = 8;
 constexpr uint32_t Blocks = 40;
 constexpr uint32_t Repeat = 64;
 constexpr uint32_t BlockFloats = 8;
+constexpr uint32_t WorkBufferGapBytes = 256;
 
 __aicore__ inline void LoadInputTile(
-    TQue<QuePosition::VECIN, 2>& queue, const GlobalTensor<bfloat16_t>& input,
+    TQue<QuePosition::VECIN, 1>& queue, const GlobalTensor<bfloat16_t>& input,
     const GlobalTensor<bfloat16_t>& residual, uint32_t offset) {
     constexpr uint32_t Elements = TileRows * Cols;
     auto packed = queue.AllocTensor<bfloat16_t>();
@@ -41,14 +42,15 @@ __aicore__ inline void RunAddLayerNorm(
 
     TPipe pipe;
     TQue<QuePosition::VECIN, 1> paramQueue;
-    TQue<QuePosition::VECIN, 2> inputQueue;
-    TQue<QuePosition::VECOUT, 2> outputQueue;
+    TQue<QuePosition::VECIN, 1> inputQueue;
+    TQue<QuePosition::VECOUT, 1> outputQueue;
     TBuf<TPosition::VECCALC> paramBuffer, valueBuffer, workBuffer, statsBuffer;
     pipe.InitBuffer(paramQueue, 1, 3 * Cols * sizeof(bfloat16_t));
-    pipe.InitBuffer(inputQueue, 2, 2 * Elements * sizeof(bfloat16_t));
-    pipe.InitBuffer(outputQueue, 2, 2 * Elements * sizeof(bfloat16_t));
+    pipe.InitBuffer(inputQueue, 1, 2 * Elements * sizeof(bfloat16_t));
+    pipe.InitBuffer(outputQueue, 1, Elements * sizeof(bfloat16_t));
     pipe.InitBuffer(paramBuffer, 3 * Cols * sizeof(float));
-    pipe.InitBuffer(valueBuffer, Elements * sizeof(float));
+    // Stagger the starting addresses of the two FP32 tiles in UB.
+    pipe.InitBuffer(valueBuffer, Elements * sizeof(float) + WorkBufferGapBytes);
     pipe.InitBuffer(workBuffer, Elements * sizeof(float));
     pipe.InitBuffer(statsBuffer, (Repeat + 2 * BlockFloats) * sizeof(float));
 
@@ -70,12 +72,9 @@ __aicore__ inline void RunAddLayerNorm(
     Duplicate(ones, 1.0f, BlockFloats);
     constexpr uint32_t rowShape[] = {TileRows, Cols};
     const BinaryRepeatParams rowScalar{1, 1, 0, 8, 8, 0};
-    LoadInputTile(inputQueue, gx, gr, first * Cols);
     for (uint32_t row = first; row < end; row += TileRows) {
         const uint32_t offset = row * Cols;
-        if (row + TileRows < end) {
-            LoadInputTile(inputQueue, gx, gr, offset + Elements);
-        }
+        LoadInputTile(inputQueue, gx, gr, offset);
         auto in = inputQueue.DeQue<bfloat16_t>();
         Cast(values, in, RoundMode::CAST_NONE, Elements);
         Cast(work, in[Elements], RoundMode::CAST_NONE, Elements);
@@ -86,11 +85,19 @@ __aicore__ inline void RunAddLayerNorm(
             Add(x, x, params, Cols);
         }
 
-        // Round the residual output and compute statistics from the FP32 sum.
-        auto out = outputQueue.AllocTensor<bfloat16_t>();
-        Cast(out, values, RoundMode::CAST_RINT, Elements);
-        Muls(work, values, 1.0f / Cols, Elements);
-        ReduceSum<float, Pattern::Reduce::AR, true>(stats, work, rowShape, true);
+        // Start the residual store before the FP32 statistics and reuse its
+        // UB slot for the normalized output once the store retires.
+        auto residualOut = outputQueue.AllocTensor<bfloat16_t>();
+        Cast(residualOut, values, RoundMode::CAST_RINT, Elements);
+        outputQueue.EnQue(residualOut);
+        residualOut = outputQueue.DeQue<bfloat16_t>();
+        DataCopy(gh[offset], residualOut, Elements);
+        outputQueue.FreeTensor(residualOut);
+
+        // Use the dead FP32 work tile as scratch and scale one sum per row.
+        ReduceSum<float, Pattern::Reduce::AR>(
+            stats, values, work.ReinterpretCast<uint8_t>(), rowShape, true);
+        Muls(stats, stats, 1.0f / Cols, TileRows);
         Brcb(broadcast, stats, 1, {1, 8});
         for (uint32_t i = 0; i < TileRows; ++i) {
             auto x = values[i * Cols];
@@ -98,8 +105,8 @@ __aicore__ inline void RunAddLayerNorm(
         }
 
         Mul(work, values, values, Elements);
-        Muls(work, work, 1.0f / Cols, Elements);
         ReduceSum<float, Pattern::Reduce::AR, true>(stats, work, rowShape, true);
+        Muls(stats, stats, 1.0f / Cols, TileRows);
         Adds(stats, stats, eps, TileRows);
         Sqrt(stats, stats, TileRows);
         Div(stats, ones, stats, TileRows);
@@ -111,11 +118,11 @@ __aicore__ inline void RunAddLayerNorm(
             Add(x, x, params[2 * Cols], Cols);
         }
 
-        Cast(out[Elements], values, RoundMode::CAST_RINT, Elements);
+        auto out = outputQueue.AllocTensor<bfloat16_t>();
+        Cast(out, values, RoundMode::CAST_RINT, Elements);
         outputQueue.EnQue(out);
         auto result = outputQueue.DeQue<bfloat16_t>();
-        DataCopy(gh[offset], result, Elements);
-        DataCopy(gy[offset], result[Elements], Elements);
+        DataCopy(gy[offset], result, Elements);
         outputQueue.FreeTensor(result);
     }
 }

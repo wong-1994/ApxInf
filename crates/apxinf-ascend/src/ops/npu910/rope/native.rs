@@ -1,6 +1,14 @@
 use std::ffi::c_void;
 
 extern "C" {
+    #[cfg(apxinf_910b4_overlap_qkv)]
+    pub(in crate::ops::npu910) fn aclrtlaunch_pi05_overlap_qkv(
+        blocks: u32,
+        stream: *mut c_void,
+        activation: *mut c_void,
+        weight: *mut c_void,
+        output: *mut c_void,
+    ) -> i32;
     #[cfg(apxinf_910b4_vision_qkv_cube)]
     pub(in crate::ops::npu910) fn aclrtlaunch_pi05_vision_qkv_cube(
         blocks: u32,
@@ -34,6 +42,7 @@ extern "C" {
         k: *mut c_void,
         v: *mut c_void,
         packed_value: *mut c_void,
+        clear_dense_tail: bool,
         blocks: u32,
     ) -> i32;
     #[cfg(apxinf_910b4_rope_vector)]

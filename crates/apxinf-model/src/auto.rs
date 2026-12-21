@@ -603,7 +603,7 @@ impl AutoModel {
 
             #[cfg(any(
                 feature = "ascend-910b-bf16",
-                feature = "ascend-910b-fusions",
+                feature = "ascend-910b-selective-int8",
                 feature = "ascend-950-bf16"
             ))]
             if matches!(device, Device::Npu(_)) {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(apxinf_950_fusions LANGUAGES CXX)
+project(apxinf_950_bf16_kernels LANGUAGES CXX)
 set(CMAKE_BUILD_TYPE Release)
 # SoC names are lower-case in CANN's tikcpp list (`ascend910b4`,
 # `ascend950pr_9589`); older callers passed `Ascend910B4`. Accept both.
@@ -18,7 +18,7 @@ else()
 endif()
 message(STATUS "CANN host component: ${CANN_ARCH_DIR}")
 include(${CANN_ARCH_DIR}/tikcpp/ascendc_kernel_cmake/ascendc.cmake)
-ascendc_library(apxinf_950_fusions SHARED
+ascendc_library(apxinf_950_bf16_kernels SHARED
     pointwise/native/pointwise_fusions.cpp
     rope/native/rope_fusions.cpp
     norm/native/norm_fusions.cpp)

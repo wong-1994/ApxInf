@@ -31,8 +31,8 @@ class PairedWorkflowTest(unittest.TestCase):
             config = root / "workload.json"
             for hardware, variant, feature, library in (
                 ("910b", "bf16", "ascend-910b-bf16", None),
-                ("950", "bf16", "ascend-950-bf16", "libapxinf_950_fusions.so"),
-                ("910b", "int8_dynamic", "ascend-910b-fusions", "libapxinf_910b_fusions.so"),
+                ("950", "bf16", "ascend-950-bf16", "libapxinf_950_bf16_kernels.so"),
+                ("910b", "int8_dynamic", "ascend-910b-selective-int8", "libapxinf_910b_selective_int8_kernels.so"),
             ):
                 with self.subTest(hardware=hardware):
                     case = f"{hardware}-{variant}"

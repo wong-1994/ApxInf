@@ -1053,7 +1053,7 @@ extern "C" {
         stream: aclrtStream,
     ) -> aclnnStatus;
 
-    #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+    #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
     pub fn aclnnAddmmWeightNzGetWorkspaceSize(
         bias: *const aclTensor,
         a: *const aclTensor,
@@ -1065,7 +1065,7 @@ extern "C" {
         ws: *mut u64,
         exec: *mut *mut aclOpExecutor,
     ) -> aclnnStatus;
-    #[cfg(any(feature = "910b-fusions", feature = "950-fusions"))]
+    #[cfg(any(feature = "910b-selective-int8", feature = "950-bf16"))]
     pub fn aclnnAddmmWeightNz(
         ws: *mut c_void,
         size: u64,

@@ -6,7 +6,7 @@ use crate::runtime::ffi::acl::{
     aclrtMemcpyKind::{ACL_MEMCPY_DEVICE_TO_HOST, ACL_MEMCPY_HOST_TO_DEVICE},
     aclrtStream,
 };
-use crate::runtime::execution::graph::CapturedGraph;
+use super::graph::CapturedGraph;
 use apxinf_core::{DType, Device, Error, Result, Storage, Tensor};
 use half::bf16;
 
@@ -26,7 +26,7 @@ pub struct PinnedReplay {
 impl PinnedReplay {
     /// Whether this build enables the pinned host replay path.
     pub fn supported() -> bool {
-        cfg!(feature = "910b-fusions")
+        cfg!(feature = "910b-selective-int8")
     }
 
     pub fn new(patches: usize, noise: usize, ids: usize, actions: usize) -> Result<Self> {
@@ -64,6 +64,19 @@ impl PinnedReplay {
         ids: (&[u32], &DeviceBuffer),
         output: &Tensor,
     ) -> Result<Vec<f32>> {
+        self.run_on(context, graph.stream(), || graph.replay(), patches, noise, ids, output)
+    }
+
+    pub fn run_on(
+        &mut self,
+        context: &AscendNewContext,
+        replay_stream: aclrtStream,
+        replay: impl FnOnce() -> Result<()>,
+        patches: (&Tensor, &Tensor),
+        noise: (&Tensor, &Tensor),
+        ids: (&[u32], &DeviceBuffer),
+        output: &Tensor,
+    ) -> Result<Vec<f32>> {
         if let Some(previous_stream) = self.pending_stream {
             Self::wait(previous_stream)?;
             self.pending_stream = None;
@@ -72,7 +85,7 @@ impl PinnedReplay {
         let stream = context.raw_stream();
         let device = Device::Npu(context.device_id());
         let token_bytes = std::mem::size_of_val(ids.0);
-        if graph.stream() != stream
+        if replay_stream != stream
             || output.device() != device
             || output.dtype() != DType::BF16
             || output.size_in_bytes() != self.sizes[3]
@@ -116,7 +129,7 @@ impl PinnedReplay {
                     upload(stream, ids.1.raw_ptr() as *mut c_void, src, token_bytes)?;
                 }
             }
-            graph.replay()?;
+            replay()?;
             acl::check(
                 unsafe {
                     acl::aclrtMemcpyAsync(

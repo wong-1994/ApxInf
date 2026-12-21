@@ -1,6 +1,6 @@
 """Independent torch references for the 910B native library (requires torch_npu).
 
-Usage: python test_fusions.py /path/to/libapxinf_910b_fusions.so
+Usage: python test_fusions.py /path/to/libapxinf_910b_selective_int8_kernels.so
 Runs on NPU:0; do not overlap other profiling or benchmark jobs.
 """
 import ctypes

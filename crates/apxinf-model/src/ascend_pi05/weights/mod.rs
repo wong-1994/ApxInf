@@ -9,7 +9,7 @@ mod bf16;
 mod bf16;
 mod fp8_static_calibration;
 mod host;
-#[cfg(not(feature = "ascend-910b-bf16"))]
+#[cfg(feature = "ascend-910b-selective-int8")]
 mod int8_dynamic;
 mod packing;
 
